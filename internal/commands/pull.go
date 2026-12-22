@@ -6,19 +6,27 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/kint-pro/kint-vault-cli/internal/backend"
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
-func pullSingle(cfg *config.Config, encPath, outputPath string, force bool) {
-	dir := filepath.Dir(encPath)
-	content, err := backend.Decrypt(cfg, dir)
+func renderSecrets(secrets map[string]string) string {
+	rendered, err := envfile.Render(secrets)
 	if err != nil {
 		fatal(err.Error())
 	}
-	data := content + "\n"
+	return rendered
+}
+
+func pullSingle(cfg *config.Config, encPath, outputPath string, force bool) {
+	dir := filepath.Dir(encPath)
+	remote, err := backend.Decrypt(cfg, dir)
+	if err != nil {
+		fatal(err.Error())
+	}
+	data := renderSecrets(remote) + "\n"
 
 	resolved, err := filepath.Abs(outputPath)
 	if err != nil {
@@ -30,11 +38,12 @@ func pullSingle(cfg *config.Config, encPath, outputPath string, force bool) {
 	}
 
 	if _, err := os.Stat(resolved); err == nil {
-		// File exists
-		existing, _ := os.ReadFile(resolved)
-		localDict := envfile.Parse(string(existing))
-		remoteDict := envfile.Parse(content)
-		diff := formatDiff(localDict, remoteDict)
+		existing, err := os.ReadFile(resolved)
+		if err != nil {
+			fatal(err.Error())
+		}
+		local := envfile.Parse(string(existing))
+		diff := formatDiff(local, remote)
 		if diff == "No differences" {
 			output.Info("No differences, skipping")
 			return
@@ -50,82 +59,69 @@ func pullSingle(cfg *config.Config, encPath, outputPath string, force bool) {
 			fmt.Println(diff)
 		}
 		output.Warn("Previous local .env:")
-		fmt.Println(envfile.Format(localDict))
-		fd, err := os.OpenFile(resolved, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-		if err != nil {
-			fatal(err.Error())
-		}
-		fd.WriteString(data)
-		fd.Close()
+		fmt.Println(renderSecrets(local))
+		writeEnvFile(resolved, data, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	} else {
-		fd, err := os.OpenFile(resolved, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			fatal(err.Error())
-		}
-		fd.WriteString(data)
-		fd.Close()
+		writeEnvFile(resolved, data, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	}
 
-	count := len(envfile.Parse(content))
-	output.Ok(fmt.Sprintf("Decrypted %d secrets → %s", count, outputPath))
+	output.Ok(fmt.Sprintf("Decrypted %d secrets → %s", len(remote), outputPath))
 }
 
-func CmdPull(envOverride string, outputFile string, asJSON, stdout, force, all bool) {
-	cfg, err := config.LoadConfig(envOverride)
+func writeEnvFile(path, data string, flags int) {
+	fd, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		fatal(err.Error())
 	}
+	if _, err := fd.WriteString(data); err != nil {
+		fd.Close()
+		fatal(err.Error())
+	}
+	if err := fd.Close(); err != nil {
+		fatal(err.Error())
+	}
+}
+
+func CmdPull(envOverride string, outputFile string, asJSON, stdout, force, all bool) {
+	cfg := loadConfig(envOverride)
 
 	if all {
-		configPath, err := config.FindConfigPath()
-		if err != nil {
-			fatal(err.Error())
-		}
-		root := filepath.Dir(configPath)
-		envName := cfg.Env
-		if envName == "" {
-			envName = "dev"
-		}
-		encFiles := findAllEncFilesRecursive(root, envName)
-		if len(encFiles) == 0 {
-			fatal(fmt.Sprintf("No .env.%s.enc files found", envName))
-		}
+		root, encFiles := encFilesForEnv(cfg)
 		output.Info(fmt.Sprintf("Found %d encrypted file(s):", len(encFiles)))
 		for _, f := range encFiles {
-			rel, _ := filepath.Rel(root, f)
-			fmt.Printf("  %s\n", rel)
+			fmt.Printf("  %s\n", relativePath(root, f))
 		}
 		for _, enc := range encFiles {
-			out := filepath.Join(filepath.Dir(enc), ".env")
-			pullSingle(cfg, enc, out, force)
+			pullSingle(cfg, enc, filepath.Join(filepath.Dir(enc), ".env"), force)
 		}
 		return
 	}
 
 	if asJSON {
-		content, err := backend.Decrypt(cfg, "")
+		secrets, err := backend.Decrypt(cfg, "")
 		if err != nil {
 			fatal(err.Error())
 		}
-		parsed := envfile.Parse(content)
-		data, _ := json.MarshalIndent(parsed, "", "  ")
+		data, err := json.MarshalIndent(secrets, "", "  ")
+		if err != nil {
+			fatal(err.Error())
+		}
 		fmt.Println(string(data))
 		return
 	}
 
 	if stdout {
-		content, err := backend.Decrypt(cfg, "")
+		secrets, err := backend.Decrypt(cfg, "")
 		if err != nil {
 			fatal(err.Error())
 		}
-		fmt.Println(content)
+		fmt.Println(renderSecrets(secrets))
 		return
 	}
 
-	enc := config.EncFile(cfg)
 	out := outputFile
 	if out == "" {
 		out = ".env"
 	}
-	pullSingle(cfg, enc, out, force)
+	pullSingle(cfg, config.EncFile(cfg), out, force)
 }

@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/kint-pro/kint-vault-cli/internal/backend"
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
 type validateResult struct {
@@ -30,12 +30,12 @@ func validateSingle(cfg *config.Config, encDir, templatePath, label string, stri
 		requiredKeys[k] = true
 	}
 
-	content, err := backend.Decrypt(cfg, encDir)
+	stored, err := backend.Decrypt(cfg, encDir)
 	if err != nil {
 		fatal(err.Error())
 	}
 	remoteKeys := make(map[string]bool)
-	for k := range envfile.Parse(content) {
+	for k := range stored {
 		remoteKeys[k] = true
 	}
 
@@ -85,7 +85,6 @@ func validateSingle(cfg *config.Config, encDir, templatePath, label string, stri
 	return nil, false
 }
 
-// validateSingleParallel is a goroutine-safe version that returns results without printing.
 func validateSingleParallel(cfg *config.Config, encDir, templatePath, label string, strict bool) (validateResult, error) {
 	tplContent, err := os.ReadFile(templatePath)
 	if err != nil {
@@ -97,12 +96,12 @@ func validateSingleParallel(cfg *config.Config, encDir, templatePath, label stri
 		requiredKeys[k] = true
 	}
 
-	content, err := backend.Decrypt(cfg, encDir)
+	stored, err := backend.Decrypt(cfg, encDir)
 	if err != nil {
 		return validateResult{}, err
 	}
 	remoteKeys := make(map[string]bool)
-	for k := range envfile.Parse(content) {
+	for k := range stored {
 		remoteKeys[k] = true
 	}
 
@@ -132,25 +131,10 @@ func validateSingleParallel(cfg *config.Config, encDir, templatePath, label stri
 }
 
 func CmdValidate(envOverride, template string, strict, asJSON, all bool) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	if all {
-		configPath, err := config.FindConfigPath()
-		if err != nil {
-			fatal(err.Error())
-		}
-		root := filepath.Dir(configPath)
-		envName := cfg.Env
-		if envName == "" {
-			envName = "dev"
-		}
-		encFiles := findAllEncFilesRecursive(root, envName)
-		if len(encFiles) == 0 {
-			fatal(fmt.Sprintf("No .env.%s.enc files found", envName))
-		}
+		root, encFiles := encFilesForEnv(cfg)
 
 		type valEntry struct {
 			label       string
@@ -160,7 +144,6 @@ func CmdValidate(envOverride, template string, strict, asJSON, all bool) {
 			requiredCnt int
 		}
 
-		// Parallel validate
 		results := runParallel(len(encFiles), func(i int) (string, interface{}, error) {
 			dir := filepath.Dir(encFiles[i])
 			tplName := template
@@ -179,7 +162,6 @@ func CmdValidate(envOverride, template string, strict, asJSON, all bool) {
 				return "", nil, err
 			}
 
-			// Count required keys for output
 			tplContent, _ := os.ReadFile(tplPath)
 			requiredCnt := len(envfile.Parse(string(tplContent)))
 

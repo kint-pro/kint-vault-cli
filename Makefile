@@ -1,4 +1,4 @@
-VERSION ?= 0.2.0
+VERSION ?= dev
 LDFLAGS := -X main.version=$(VERSION)
 BINARY  := kint-vault
 

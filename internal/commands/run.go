@@ -6,13 +6,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kint-pro/kint-vault-cli/internal/config"
-	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
 func CmdRun(envOverride string, command []string) {
-	// Strip leading "--" if present
 	if len(command) > 0 && command[0] == "--" {
 		command = command[1:]
 	}
@@ -20,17 +17,13 @@ func CmdRun(envOverride string, command []string) {
 		fatal("No command specified. Usage: kint-vault run -- <command>")
 	}
 
-	cfg, err := config.LoadConfig(envOverride)
+	cfg := loadConfig(envOverride)
+
+	secrets, err := backend.Decrypt(cfg, "")
 	if err != nil {
 		fatal(err.Error())
 	}
 
-	content, err := backend.Decrypt(cfg, "")
-	if err != nil {
-		fatal(err.Error())
-	}
-
-	secrets := envfile.Parse(content)
 	env := os.Environ()
 	for k, v := range secrets {
 		env = append(env, k+"="+v)
@@ -42,7 +35,6 @@ func CmdRun(envOverride string, command []string) {
 	cmd.Stderr = os.Stderr
 	cmd.Env = env
 
-	// Forward signals to child process
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 

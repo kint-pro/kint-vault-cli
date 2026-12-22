@@ -1,3 +1,7 @@
+// Package commands implements one function per CLI command. Read-only work over several
+// files runs concurrently through runParallel, while every path that rewrites an encrypted
+// file runs sequentially, because a partial failure has to name exactly which files changed
+// and which did not, and a concurrent implementation has no such order to report.
 package commands
 
 import (
@@ -6,7 +10,6 @@ import (
 	"sync"
 )
 
-// parallelResult holds the output of a parallel task.
 type parallelResult struct {
 	Index  int
 	Label  string
@@ -15,9 +18,6 @@ type parallelResult struct {
 	Err    error
 }
 
-// runParallel executes tasks concurrently with bounded parallelism.
-// The task function receives the index and must return (output string, data, error).
-// Results are returned in original order.
 func runParallel(count int, task func(i int) (string, interface{}, error)) []parallelResult {
 	workers := runtime.NumCPU()
 	if workers > count {
@@ -46,7 +46,6 @@ func runParallel(count int, task func(i int) (string, interface{}, error)) []par
 	return results
 }
 
-// collectErrors checks results for errors and returns a combined error message.
 func collectErrors(results []parallelResult) error {
 	var errs []string
 	for _, r := range results {

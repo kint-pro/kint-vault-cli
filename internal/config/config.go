@@ -19,6 +19,7 @@ const (
 type Config struct {
 	Env        string   `yaml:"env"`
 	Recipients []string `yaml:"recipients"`
+	MinVersion string   `yaml:"min_version,omitempty"`
 }
 
 var envNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -34,10 +35,6 @@ func EncFile(cfg *Config) string {
 	env := cfg.Env
 	if env == "" {
 		env = "dev"
-	}
-	if err := ValidateEnvName(env); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
 	}
 	return fmt.Sprintf(".env.%s.enc", env)
 }
@@ -66,16 +63,24 @@ func LoadConfig(envOverride string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(configPath)
+	cfg, err := ReadConfigFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if envOverride != "" {
+		cfg.Env = envOverride
+	}
+	return cfg, nil
+}
+
+func ReadConfigFile(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, err
-	}
-	if envOverride != "" {
-		cfg.Env = envOverride
 	}
 	return &cfg, nil
 }
@@ -127,14 +132,6 @@ func ReadAgePubkey(keyFile string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no public key found in %s", keyFile)
-}
-
-func GetRecipients() ([]string, error) {
-	cfg, err := LoadConfig("")
-	if err != nil {
-		return nil, err
-	}
-	return cfg.Recipients, nil
 }
 
 func AtomicWrite(path string, data []byte) error {

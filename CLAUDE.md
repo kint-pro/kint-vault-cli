@@ -14,6 +14,8 @@ go vet ./...                  # lint
 ./test_integration.sh         # full integration test suite (needs built binary)
 ```
 
+Every behavior change is also tested in the scenario harness at `~/kint/cli-test-harness` (several personas, a shared git remote, real pulls and oracles on the encrypted files): add or extend a scenario under `suites/kint-vault/` and run `make test-vault` there. It builds this working tree by default. How to run it, the scenario commands, oracles and the defect registry are documented in that repo's README.
+
 ## Architecture
 
 Single-binary Go CLI for encrypted secrets management using age encryption. No external tools required.

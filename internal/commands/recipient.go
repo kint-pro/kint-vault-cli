@@ -7,18 +7,30 @@ import (
 
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
+	"github.com/kint-pro/kint-vault-cli/internal/vault"
 )
+
+func shortKey(pubkey string) string {
+	if len(pubkey) > 20 {
+		return pubkey[:20] + "..."
+	}
+	return pubkey
+}
+
+func relativePath(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		fatal(err.Error())
+	}
+	return rel
+}
 
 func CmdAddRecipient(pubkey string) {
 	if !strings.HasPrefix(pubkey, "age1") {
 		fatal("Invalid age public key (must start with age1)")
 	}
 
-	cfg, err := config.LoadConfig("")
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig("")
 
 	for _, r := range cfg.Recipients {
 		if r == pubkey {
@@ -26,36 +38,53 @@ func CmdAddRecipient(pubkey string) {
 		}
 	}
 
-	cfg.Recipients = append(cfg.Recipients, pubkey)
+	root := vaultRoot()
+	encFiles, skipped, err := findAllEncFilesAnyEnv(root)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if len(encFiles) == 0 {
+		fatal(fmt.Sprintf("No encrypted files found under %s, so %s was granted nothing", root, shortKey(pubkey)))
+	}
+	reportSkippedDirs(skipped)
+	guardNestedVaults(root, "")
+
+	previous := make([]*vault.DecryptResult, len(encFiles))
+	for i, enc := range encFiles {
+		result, err := vault.DecryptForRekey(enc)
+		if err != nil {
+			fatal(fmt.Sprintf("Cannot read %s, so the grant was not started: %v", relativePath(root, enc), err))
+		}
+		previous[i] = result
+	}
+
+	widened := append(append([]string(nil), cfg.Recipients...), pubkey)
+
+	stageAndReplace(root, encFiles, previous, widened,
+		fmt.Sprintf("The grant of %s", shortKey(pubkey)),
+		"kint-vault add-recipient "+pubkey,
+		"Updated keys in")
+
+	cfg.Recipients = widened
 	if err := config.SaveConfig(cfg); err != nil {
 		fatal(err.Error())
 	}
+	output.Ok(fmt.Sprintf("Added recipient: %s", shortKey(pubkey)))
+}
 
-	truncated := pubkey
-	if len(truncated) > 20 {
-		truncated = truncated[:20] + "..."
-	}
-	output.Ok(fmt.Sprintf("Added recipient: %s", truncated))
-
-	configPath, err := config.FindConfigPath()
-	if err != nil {
-		fatal(err.Error())
-	}
-	root := filepath.Dir(configPath)
-	for _, enc := range findAllEncFilesAnyEnv(root) {
-		if err := backend.ReEncrypt(nil, enc); err != nil {
-			fatal(err.Error())
+func recordedAnywhere(files []*vault.DecryptResult, pubkey string) bool {
+	for _, file := range files {
+		for _, r := range file.Recipients {
+			if r == pubkey {
+				return true
+			}
 		}
-		rel, _ := filepath.Rel(root, enc)
-		output.Ok(fmt.Sprintf("Updated keys in %s", rel))
 	}
+	return false
 }
 
 func CmdRemoveRecipient(pubkey string) {
-	cfg, err := config.LoadConfig("")
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig("")
 
 	idx := -1
 	for i, r := range cfg.Recipients {
@@ -64,35 +93,48 @@ func CmdRemoveRecipient(pubkey string) {
 			break
 		}
 	}
-	if idx < 0 {
-		fatal("Recipient not found")
-	}
-	if len(cfg.Recipients) == 1 {
+	if idx >= 0 && len(cfg.Recipients) == 1 {
 		fatal("Cannot remove last recipient")
 	}
 
-	cfg.Recipients = append(cfg.Recipients[:idx], cfg.Recipients[idx+1:]...)
-	if err := config.SaveConfig(cfg); err != nil {
-		fatal(err.Error())
-	}
-
-	truncated := pubkey
-	if len(truncated) > 20 {
-		truncated = truncated[:20] + "..."
-	}
-	output.Ok(fmt.Sprintf("Removed recipient: %s", truncated))
-
-	configPath, err := config.FindConfigPath()
+	root := vaultRoot()
+	encFiles, skipped, err := findAllEncFilesAnyEnv(root)
 	if err != nil {
 		fatal(err.Error())
 	}
-	root := filepath.Dir(configPath)
-	for _, enc := range findAllEncFilesAnyEnv(root) {
-		if err := backend.ReEncrypt(nil, enc); err != nil {
-			fatal(err.Error())
-		}
-		rel, _ := filepath.Rel(root, enc)
-		output.Ok(fmt.Sprintf("Updated keys and rotated data key in %s", rel))
+	if len(encFiles) == 0 {
+		fatal(fmt.Sprintf("No encrypted files found under %s, so %s was not revoked from anything", root, shortKey(pubkey)))
 	}
-	output.Info("Removed recipients can still decrypt old versions from git history")
+	reportSkippedDirs(skipped)
+	guardNestedVaults(root, pubkey)
+
+	previous := make([]*vault.DecryptResult, len(encFiles))
+	for i, enc := range encFiles {
+		result, err := vault.DecryptForRekey(enc)
+		if err != nil {
+			fatal(fmt.Sprintf("Cannot read %s, so the revocation was not started: %v", relativePath(root, enc), err))
+		}
+		previous[i] = result
+	}
+
+	narrowed := cfg.Recipients
+	if idx >= 0 {
+		narrowed = append(cfg.Recipients[:idx:idx], cfg.Recipients[idx+1:]...)
+	} else if !recordedAnywhere(previous, pubkey) {
+		fatal("Recipient not found")
+	} else {
+		output.Info(fmt.Sprintf("%s is not configured but is still recorded in encrypted files, so this run completes an interrupted revocation", shortKey(pubkey)))
+	}
+
+	stageAndReplace(root, encFiles, previous, narrowed,
+		fmt.Sprintf("The revocation of %s", shortKey(pubkey)),
+		"kint-vault remove-recipient "+pubkey,
+		"Updated keys and rotated data key in")
+
+	cfg.Recipients = narrowed
+	if err := config.SaveConfig(cfg); err != nil {
+		fatal(err.Error())
+	}
+	output.Ok(fmt.Sprintf("Removed recipient: %s", shortKey(pubkey)))
+	output.Info("Removed recipients can still decrypt old versions from git history. Change the secret itself when that matters")
 }

@@ -6,41 +6,24 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/kint-pro/kint-vault-cli/internal/config"
+	"github.com/kint-pro/kint-vault-cli/internal/backend"
 	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
 func CmdDiff(envOverride string, asJSON, all bool) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	if all {
-		configPath, err := config.FindConfigPath()
-		if err != nil {
-			fatal(err.Error())
-		}
-		root := filepath.Dir(configPath)
-		envName := cfg.Env
-		if envName == "" {
-			envName = "dev"
-		}
-		encFiles := findAllEncFilesRecursive(root, envName)
-		if len(encFiles) == 0 {
-			fatal(fmt.Sprintf("No .env.%s.enc files found", envName))
-		}
+		root, encFiles := encFilesForEnv(cfg)
 
 		type diffResult struct {
-			label     string
-			hasLocal  bool
-			diffText  string
-			diffData  envfile.DiffData
+			label    string
+			hasLocal bool
+			diffText string
+			diffData envfile.DiffData
 		}
 
-		// Parallel decrypt + diff
 		results := runParallel(len(encFiles), func(i int) (string, interface{}, error) {
 			dir := filepath.Dir(encFiles[i])
 			localPath := filepath.Join(dir, ".env")
@@ -53,11 +36,10 @@ func CmdDiff(envOverride string, asJSON, all bool) {
 			localContent, _ := os.ReadFile(localPath)
 			localDict := envfile.Parse(string(localContent))
 
-			remoteContent, err := backend.Decrypt(cfg, dir)
+			remoteDict, err := backend.Decrypt(cfg, dir)
 			if err != nil {
 				return "", nil, err
 			}
-			remoteDict := envfile.Parse(remoteContent)
 
 			return "", &diffResult{
 				label:    label,
@@ -106,11 +88,10 @@ func CmdDiff(envOverride string, asJSON, all bool) {
 	localContent, _ := os.ReadFile(localPath)
 	localDict := envfile.Parse(string(localContent))
 
-	remoteContent, err := backend.Decrypt(cfg, "")
+	remoteDict, err := backend.Decrypt(cfg, "")
 	if err != nil {
 		fatal(err.Error())
 	}
-	remoteDict := envfile.Parse(remoteContent)
 
 	if asJSON {
 		data, _ := json.MarshalIndent(envfile.ComputeDiff(localDict, remoteDict), "", "  ")

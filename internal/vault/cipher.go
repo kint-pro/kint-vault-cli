@@ -7,6 +7,7 @@
 //	kv_age_recipient_0=age1abc...
 //	kv_age_key=<age-armored encrypted data key, newlines escaped>
 //	kv_mac=ENC[AES256_GCM,data:<b64>,iv:<b64>,tag:<b64>,type:str]
+//	kv_version=2
 package vault
 
 import (
@@ -21,6 +22,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -121,7 +123,37 @@ func generateDataKey() ([]byte, error) {
 	return key, nil
 }
 
-func computeMAC(secrets map[string]string, dataKey []byte) string {
+func computeMAC(secrets map[string]string, recipients []string, version string, dataKey []byte) string {
+	keys := make([]string, 0, len(secrets))
+	for k := range secrets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	sortedRecipients := append([]string(nil), recipients...)
+	sort.Strings(sortedRecipients)
+
+	mac := hmac.New(sha256.New, dataKey)
+	lenBuf := make([]byte, 4)
+	write := func(field string) {
+		binary.BigEndian.PutUint32(lenBuf, uint32(len(field)))
+		mac.Write(lenBuf)
+		mac.Write([]byte(field))
+	}
+	write(strconv.Itoa(len(keys)))
+	for _, k := range keys {
+		write(k)
+		write(secrets[k])
+	}
+	write(strconv.Itoa(len(sortedRecipients)))
+	for _, r := range sortedRecipients {
+		write(r)
+	}
+	write(version)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func computeSupersededMAC(secrets map[string]string, dataKey []byte) string {
 	keys := make([]string, 0, len(secrets))
 	for k := range secrets {
 		keys = append(keys, k)

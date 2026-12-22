@@ -14,7 +14,7 @@ func CmdEnv(name string) {
 	}
 
 	if name != "" {
-		if err := config.ValidateEnvName(name); err != nil {
+		if err := guardEnvCollision(vaultRoot(), name); err != nil {
 			fatal(err.Error())
 		}
 		cfg.Env = name

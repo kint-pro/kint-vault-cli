@@ -8,15 +8,69 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
 )
 
 var stdinScanner = bufio.NewScanner(os.Stdin)
 
-func fatal(msg string) {
+func exitWith(code int, msg string) {
 	output.Err(msg)
-	os.Exit(1)
+	os.Exit(code)
+}
+
+func fatal(msg string) {
+	exitWith(1, msg)
+}
+
+func loadConfig(envOverride string) *config.Config {
+	cfg, err := config.LoadConfig(envOverride)
+	if err != nil {
+		fatal(err.Error())
+	}
+	root := vaultRoot()
+	reportPendingRecipientChange(root)
+	if err := guardEnvCollision(root, envName(cfg)); err != nil {
+		fatal(err.Error())
+	}
+	return cfg
+}
+
+func envName(cfg *config.Config) string {
+	if cfg.Env == "" {
+		return "dev"
+	}
+	return cfg.Env
+}
+
+func guardEnvCollision(root, env string) error {
+	if err := config.ValidateEnvName(env); err != nil {
+		return err
+	}
+	selected := fmt.Sprintf(".env.%s.enc", env)
+	encFiles, _, err := findAllEncFilesAnyEnv(root)
+	if err != nil {
+		return err
+	}
+	for _, path := range encFiles {
+		if filepath.Base(path) == selected {
+			return nil
+		}
+	}
+	for _, path := range encFiles {
+		other := envOfEncFile(filepath.Base(path))
+		if other == env || !strings.EqualFold(other, env) {
+			continue
+		}
+		return fmt.Errorf("environment %q differs from %q only by case, and %s already exists while %s does not. On a case-folding filesystem both names designate one file, so working under %q would overwrite the other environment.\nUse the environment that exists: re-run with --env %s",
+			env, other, relativePath(root, path), selected, env, other)
+	}
+	return nil
+}
+
+func envOfEncFile(base string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(base, ".env."), ".enc")
 }
 
 func prompt(label, defaultVal string) string {
@@ -84,61 +138,116 @@ func mergeKeyMaps(a, b map[string]string) map[string]string {
 	return merged
 }
 
-// findAllEncFilesRecursive finds all .env.{env}.enc files under root (sorted).
-func findAllEncFilesRecursive(root, env string) []string {
+type skippedDir struct {
+	path       string
+	nested     bool
+	recipients []string
+}
+
+// collectFiles walks root for files matching match, refusing to enter
+// excluded directories (see envfile.IsExcludedDir) and directories holding
+// their own config, which belong to a separate recipient group. It also
+// returns the directories it declined to enter that are not silently
+// excluded, so callers that scan for "all" files can tell the user what was
+// left out instead of reporting completeness it did not check.
+func collectFiles(root string, match func(base string) bool) ([]string, []skippedDir, error) {
+	var results []string
+	var skipped []skippedDir
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", path, err)
+		}
+		if !info.IsDir() {
+			if match(filepath.Base(path)) {
+				results = append(results, path)
+			}
+			return nil
+		}
+		if path == root {
+			return nil
+		}
+		if envfile.IsExcludedDir(info.Name()) {
+			if !envfile.IsSilentlyExcludedDir(info.Name()) {
+				skipped = append(skipped, skippedDir{path: relativePath(root, path)})
+			}
+			return filepath.SkipDir
+		}
+		nestedConfig := filepath.Join(path, config.ConfigFile)
+		info, err = os.Lstat(nestedConfig)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", nestedConfig, err)
+		}
+		// A planted empty file or symlink must not hide files from the parent's rotate and revocation.
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file, so it cannot start a separate vault and the files below it belong to no vault. Replace it with a real config or remove it", nestedConfig)
+		}
+		nested, err := config.ReadConfigFile(nestedConfig)
+		if err != nil {
+			return fmt.Errorf("%s cannot be read as a config (%v), so the files below it belong to no vault. Fix it or remove it", nestedConfig, err)
+		}
+		if len(nested.Recipients) == 0 {
+			return fmt.Errorf("%s lists no recipients, so it cannot start a separate vault and the files below it belong to no vault. Fix it or remove it", nestedConfig)
+		}
+		skipped = append(skipped, skippedDir{path: relativePath(root, path), nested: true, recipients: nested.Recipients})
+		return filepath.SkipDir
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Strings(results)
+	sort.Slice(skipped, func(i, j int) bool { return skipped[i].path < skipped[j].path })
+	return results, skipped, nil
+}
+
+func reportSkippedDirs(skipped []skippedDir) {
+	for _, dir := range skipped {
+		if dir.nested {
+			output.Info(fmt.Sprintf("Did not look inside %s: it holds its own %s, so its files belong to that vault and its recipients. Run the command inside %s to act on them", dir.path, config.ConfigFile, dir.path))
+			continue
+		}
+		output.Info(fmt.Sprintf("Did not look inside %s: it is a dot directory, which may hold its own vault state (a git worktree, an editor's cache). Pass its path directly if it should be included", dir.path))
+	}
+}
+
+func findAllEncFilesRecursive(root, env string) ([]string, []skippedDir, error) {
 	pattern := fmt.Sprintf(".env.%s.enc", env)
-	var results []string
-	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() {
-			return nil
-		}
-		if filepath.Base(path) == pattern && !envfile.IsExcludedPath(path, root) {
-			results = append(results, path)
-		}
-		return nil
-	})
-	sort.Strings(results)
-	return results
+	return collectFiles(root, func(base string) bool { return base == pattern })
 }
 
-// findAllEnvFiles finds all .env files under root (not .env.*, sorted).
-func findAllEnvFiles(root string) []string {
-	var results []string
-	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() {
-			return nil
-		}
-		if filepath.Base(path) == ".env" && !envfile.IsExcludedPath(path, root) {
-			results = append(results, path)
-		}
-		return nil
-	})
-	sort.Strings(results)
-	return results
+func findAllEnvFiles(root string) ([]string, []skippedDir, error) {
+	return collectFiles(root, func(base string) bool { return base == ".env" })
 }
 
-// findAllEncFilesAnyEnv finds all .env.*.enc files under root (sorted).
-func findAllEncFilesAnyEnv(root string) []string {
-	var results []string
-	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() {
-			return nil
-		}
-		base := filepath.Base(path)
-		if strings.HasPrefix(base, ".env.") && strings.HasSuffix(base, ".enc") && !envfile.IsExcludedPath(path, root) {
-			results = append(results, path)
-		}
-		return nil
+func findAllEncFilesAnyEnv(root string) ([]string, []skippedDir, error) {
+	return collectFiles(root, func(base string) bool {
+		return strings.HasPrefix(base, ".env.") && strings.HasSuffix(base, ".enc")
 	})
-	sort.Strings(results)
-	return results
+}
+
+func vaultRoot() string {
+	configPath, err := config.FindConfigPath()
+	if err != nil {
+		fatal(err.Error())
+	}
+	return filepath.Dir(configPath)
+}
+
+func encFilesForEnv(cfg *config.Config) (string, []string) {
+	root := vaultRoot()
+	envName := cfg.Env
+	if envName == "" {
+		envName = "dev"
+	}
+	encFiles, skipped, err := findAllEncFilesRecursive(root, envName)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if len(encFiles) == 0 {
+		fatal(fmt.Sprintf("No .env.%s.enc files found under %s", envName, root))
+	}
+	reportSkippedDirs(skipped)
+	return root, encFiles
 }

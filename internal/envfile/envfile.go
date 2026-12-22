@@ -1,9 +1,8 @@
-// Package envfile handles parsing and formatting .env files.
+// Package envfile parses and renders .env files and compares two sets of secrets.
 package envfile
 
 import (
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -15,31 +14,99 @@ func Parse(content string) map[string]string {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		idx := strings.Index(line, "=")
-		if idx < 0 {
+		key, raw, found := strings.Cut(line, "=")
+		if !found {
 			continue
 		}
-		key := strings.TrimSpace(line[:idx])
-		value := strings.TrimSpace(line[idx+1:])
-		if len(value) >= 2 && value[0] == value[len(value)-1] && (value[0] == '"' || value[0] == '\'') {
-			value = value[1 : len(value)-1]
-		}
-		result[key] = value
+		result[strings.TrimSpace(key)] = parseValue(strings.TrimSpace(raw))
 	}
 	return result
 }
 
-func Format(secrets map[string]string) string {
-	keys := make([]string, 0, len(secrets))
-	for k := range secrets {
-		keys = append(keys, k)
+func parseValue(raw string) string {
+	if !quoted(raw) {
+		return raw
 	}
-	sort.Strings(keys)
-	var lines []string
-	for _, k := range keys {
-		lines = append(lines, fmt.Sprintf("%s=%s", k, secrets[k]))
+	inner := raw[1 : len(raw)-1]
+	if raw[0] == '\'' {
+		return inner
 	}
-	return strings.Join(lines, "\n")
+	return unescape(inner)
+}
+
+func quoted(raw string) bool {
+	if len(raw) < 2 {
+		return false
+	}
+	first, last := raw[0], raw[len(raw)-1]
+	return first == last && (first == '"' || first == '\'')
+}
+
+func unescape(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 == len(s) {
+			out.WriteByte(s[i])
+			continue
+		}
+		switch s[i+1] {
+		case 'n':
+			out.WriteByte('\n')
+		case 'r':
+			out.WriteByte('\r')
+		case 't':
+			out.WriteByte('\t')
+		case '\\':
+			out.WriteByte('\\')
+		case '"':
+			out.WriteByte('"')
+		default:
+			out.WriteByte(s[i])
+			continue
+		}
+		i++
+	}
+	return out.String()
+}
+
+func Render(secrets map[string]string) (string, error) {
+	lines := make([]string, 0, len(secrets))
+	for _, key := range SortedKeys(secrets) {
+		if err := checkName(key); err != nil {
+			return "", err
+		}
+		lines = append(lines, key+"="+renderValue(secrets[key]))
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func checkName(key string) error {
+	if key == "" || key != strings.TrimSpace(key) || strings.ContainsAny(key, "=\n\r") || strings.HasPrefix(key, "#") {
+		return fmt.Errorf("the secret named %q cannot be written to an environment file, because a name that is empty, carries an equals sign, a line break, surrounding whitespace or a leading number sign does not read back as itself.\nStore it under a name without those characters and drop this one: kint-vault set <name>=<value> and then kint-vault delete %q --yes", key, key)
+	}
+	return nil
+}
+
+var valueEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+
+func renderValue(value string) string {
+	if !needsQuoting(value) {
+		return value
+	}
+	return `"` + valueEscaper.Replace(value) + `"`
+}
+
+func needsQuoting(value string) bool {
+	if value == "" {
+		return false
+	}
+	if strings.ContainsAny(value, "\n\r\t") {
+		return true
+	}
+	if value != strings.TrimSpace(value) {
+		return true
+	}
+	return quoted(value)
 }
 
 func SortedKeys(m map[string]string) []string {
@@ -52,9 +119,9 @@ func SortedKeys(m map[string]string) []string {
 }
 
 type DiffData struct {
-	Added    map[string]string         `json:"added"`
-	Removed  map[string]string         `json:"removed"`
-	Modified map[string]DiffModified   `json:"modified"`
+	Added    map[string]string       `json:"added"`
+	Removed  map[string]string       `json:"removed"`
+	Modified map[string]DiffModified `json:"modified"`
 }
 
 type DiffModified struct {
@@ -85,21 +152,23 @@ func ComputeDiff(local, remote map[string]string) DiffData {
 	return DiffData{Added: added, Removed: removed, Modified: modified}
 }
 
-// IsExcludedPath checks if a path relative to root contains excluded dirs.
-func IsExcludedPath(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return true
-	}
-	parts := strings.Split(filepath.Dir(rel), string(filepath.Separator))
-	for _, part := range parts {
-		if strings.HasPrefix(part, ".") {
-			return true
-		}
-		switch part {
-		case "node_modules", "__pycache__", ".venv", "venv":
-			return true
-		}
-	}
-	return false
+var namedExcludedDirectories = map[string]bool{
+	"node_modules": true,
+	"__pycache__":  true,
+	"venv":         true,
+}
+
+// IsExcludedDir reports whether a directory should never be walked into when
+// discovering vault files: known tooling directories, and any dot directory.
+// Dot directories cover git's own .git as well as tools that keep their own
+// state next to the project (editor caches, git worktrees, IaC state), none
+// of which are places a vault file is ever meant to live.
+func IsExcludedDir(name string) bool {
+	return namedExcludedDirectories[name] || strings.HasPrefix(name, ".")
+}
+
+// IsSilentlyExcludedDir reports whether IsExcludedDir(name) is a well-known,
+// unambiguous exclusion that callers can skip without telling the user.
+func IsSilentlyExcludedDir(name string) bool {
+	return namedExcludedDirectories[name] || name == ".git" || name == ".venv"
 }
