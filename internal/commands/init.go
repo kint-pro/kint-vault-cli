@@ -118,7 +118,7 @@ func doInit(env string, force bool) error {
 	}
 
 	gitignore := ".gitignore"
-	entries := []string{".env"}
+	entries := []string{".env", markerFileName, stagingDirName + "/"}
 	if _, err := os.Stat(gitignore); err == nil {
 		content, _ := os.ReadFile(gitignore)
 		existing := make(map[string]bool)

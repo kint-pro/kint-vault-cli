@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
@@ -22,6 +24,33 @@ type pendingChange struct {
 	Completing string   `yaml:"completing"`
 	Replaced   []string `yaml:"replaced"`
 	Remaining  []string `yaml:"remaining"`
+}
+
+// The marker sits in the working tree, so a commit or a pull request can plant
+// one; every field is printed to the terminal and names a command to run.
+var completingRe = regexp.MustCompile(`^kint-vault (add|remove)-recipient (age1[0-9a-z]+)$`)
+
+var operationPrefix = map[string]string{"add": "The grant of ", "remove": "The revocation of "}
+
+func (c *pendingChange) validate() error {
+	m := completingRe.FindStringSubmatch(c.Completing)
+	if m == nil {
+		return fmt.Errorf("its completing command %q is not one this tool writes", c.Completing)
+	}
+	if err := vault.ValidateRecipients([]string{m[2]}); err != nil {
+		return err
+	}
+	if want := operationPrefix[m[1]] + shortKey(m[2]); c.Operation != want {
+		return fmt.Errorf("its operation %q does not match its completing command", c.Operation)
+	}
+	for _, p := range append(append([]string(nil), c.Replaced...), c.Remaining...) {
+		clean := filepath.Clean(p)
+		if filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
+			!strings.HasSuffix(p, ".enc") || strings.IndexFunc(p, unicode.IsControl) >= 0 {
+			return fmt.Errorf("it lists %q, which is not an encrypted file below the vault", p)
+		}
+	}
+	return nil
 }
 
 func stagingDir(root string) string {
@@ -55,6 +84,9 @@ func readMarker(root string) (*pendingChange, error) {
 	var change pendingChange
 	if err := yaml.Unmarshal(data, &change); err != nil {
 		return nil, fmt.Errorf("%s records an interrupted recipient change but cannot be read: %v.\nRemove it and repeat the change: rm %s", markerPath(root), err, markerPath(root))
+	}
+	if err := change.validate(); err != nil {
+		return nil, fmt.Errorf("%s is not a record this tool wrote: %v. Nothing from it was printed or run.\nCheck where it came from (git log -- %s), then remove it: rm %s", markerPath(root), err, markerFileName, markerPath(root))
 	}
 	return &change, nil
 }
