@@ -217,3 +217,45 @@ func TestInitRefusesEncryptedFilesWithoutAConfiguration(t *testing.T) {
 		t.Fatal("a refused initialization must leave no configuration behind")
 	}
 }
+
+func TestInitInANestedGroupLeavesTheParentConfigUntouched(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	defer os.Chdir(origDir)
+
+	identityA, _ := age.GenerateX25519Identity()
+	parent := config.Config{Env: "dev", Recipients: []string{identityA.Recipient().String()}}
+	data, _ := yaml.Marshal(&parent)
+	os.WriteFile(filepath.Join(tmpDir, config.ConfigFile), data, 0o644)
+	before, _ := os.ReadFile(filepath.Join(tmpDir, config.ConfigFile))
+
+	group := filepath.Join(tmpDir, "vault", "developer")
+	os.MkdirAll(group, 0o755)
+	if err := os.Chdir(group); err != nil {
+		t.Fatal(err)
+	}
+
+	identityB, _ := age.GenerateX25519Identity()
+	pubkeyB := identityB.Recipient().String()
+	keyFileB := filepath.Join(tmpDir, "age_key_b.txt")
+	os.WriteFile(keyFileB, []byte(fmt.Sprintf("# public key: %s\n%s\n", pubkeyB, identityB.String())), 0o600)
+	t.Setenv("SOPS_AGE_KEY_FILE", keyFileB)
+
+	if err := doInit("dev", false); err != nil {
+		t.Fatalf("init in a subfolder of a vault must create the group's own vault: %v", err)
+	}
+
+	after, _ := os.ReadFile(filepath.Join(tmpDir, config.ConfigFile))
+	if string(after) != string(before) {
+		t.Fatalf("init in a nested group must not modify the parent configuration, got %q", string(after))
+	}
+	groupData, err := os.ReadFile(filepath.Join(group, config.ConfigFile))
+	if err != nil {
+		t.Fatalf("init must write the group's own configuration: %v", err)
+	}
+	var groupCfg config.Config
+	yaml.Unmarshal(groupData, &groupCfg)
+	if len(groupCfg.Recipients) != 1 || groupCfg.Recipients[0] != pubkeyB {
+		t.Fatalf("the group must start with only the caller as recipient, got %v", groupCfg.Recipients)
+	}
+}

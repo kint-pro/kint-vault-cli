@@ -138,31 +138,44 @@ func mergeKeyMaps(a, b map[string]string) map[string]string {
 	return merged
 }
 
+type skippedDir struct {
+	path   string
+	nested bool
+}
+
 // collectFiles walks root for files matching match, refusing to enter
-// excluded directories (see envfile.IsExcludedDir). It also returns the
-// relative paths of directories it declined to enter that are not silently
+// excluded directories (see envfile.IsExcludedDir) and directories holding
+// their own config, which belong to a separate recipient group. It also
+// returns the directories it declined to enter that are not silently
 // excluded, so callers that scan for "all" files can tell the user what was
 // left out instead of reporting completeness it did not check.
-func collectFiles(root string, match func(base string) bool) ([]string, []string, error) {
+func collectFiles(root string, match func(base string) bool) ([]string, []skippedDir, error) {
 	var results []string
-	var skipped []string
+	var skipped []skippedDir
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return fmt.Errorf("cannot read %s: %v", path, err)
 		}
-		if info.IsDir() {
-			if path != root && envfile.IsExcludedDir(info.Name()) {
-				if !envfile.IsSilentlyExcludedDir(info.Name()) {
-					if rel, relErr := filepath.Rel(root, path); relErr == nil {
-						skipped = append(skipped, rel)
-					}
-				}
-				return filepath.SkipDir
+		if !info.IsDir() {
+			if match(filepath.Base(path)) {
+				results = append(results, path)
 			}
 			return nil
 		}
-		if match(filepath.Base(path)) {
-			results = append(results, path)
+		if path == root {
+			return nil
+		}
+		if envfile.IsExcludedDir(info.Name()) {
+			if !envfile.IsSilentlyExcludedDir(info.Name()) {
+				skipped = append(skipped, skippedDir{path: relativePath(root, path)})
+			}
+			return filepath.SkipDir
+		}
+		if _, err := os.Lstat(filepath.Join(path, config.ConfigFile)); err == nil {
+			skipped = append(skipped, skippedDir{path: relativePath(root, path), nested: true})
+			return filepath.SkipDir
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("cannot read %s: %v", path, err)
 		}
 		return nil
 	})
@@ -170,26 +183,30 @@ func collectFiles(root string, match func(base string) bool) ([]string, []string
 		return nil, nil, err
 	}
 	sort.Strings(results)
-	sort.Strings(skipped)
+	sort.Slice(skipped, func(i, j int) bool { return skipped[i].path < skipped[j].path })
 	return results, skipped, nil
 }
 
-func reportSkippedDirs(skipped []string) {
+func reportSkippedDirs(skipped []skippedDir) {
 	for _, dir := range skipped {
-		output.Info(fmt.Sprintf("Did not look inside %s: it is a dot directory, which may hold its own vault state (a git worktree, an editor's cache). Pass its path directly if it should be included", dir))
+		if dir.nested {
+			output.Info(fmt.Sprintf("Did not look inside %s: it holds its own %s, so its files belong to that vault and its recipients. Run the command inside %s to act on them", dir.path, config.ConfigFile, dir.path))
+			continue
+		}
+		output.Info(fmt.Sprintf("Did not look inside %s: it is a dot directory, which may hold its own vault state (a git worktree, an editor's cache). Pass its path directly if it should be included", dir.path))
 	}
 }
 
-func findAllEncFilesRecursive(root, env string) ([]string, []string, error) {
+func findAllEncFilesRecursive(root, env string) ([]string, []skippedDir, error) {
 	pattern := fmt.Sprintf(".env.%s.enc", env)
 	return collectFiles(root, func(base string) bool { return base == pattern })
 }
 
-func findAllEnvFiles(root string) ([]string, []string, error) {
+func findAllEnvFiles(root string) ([]string, []skippedDir, error) {
 	return collectFiles(root, func(base string) bool { return base == ".env" })
 }
 
-func findAllEncFilesAnyEnv(root string) ([]string, []string, error) {
+func findAllEncFilesAnyEnv(root string) ([]string, []skippedDir, error) {
 	return collectFiles(root, func(base string) bool {
 		return strings.HasPrefix(base, ".env.") && strings.HasSuffix(base, ".enc")
 	})

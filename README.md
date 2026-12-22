@@ -324,8 +324,9 @@ though the configuration no longer lists the key.
 
 Commands with `--all` find all `.env.{env}.enc` files recursively and operate on each
 service independently. The search covers the configuration root itself and every
-directory below it, and skips only `.git`, `node_modules`, `__pycache__`, `.venv` and
-`venv`. A directory the process cannot read aborts the command by name rather than
+directory below it. It skips `.git`, `node_modules`, `__pycache__`, `.venv` and `venv`
+silently, and names every other dot directory and every directory with its own
+`.kint-vault.yaml` it left out (see below). A directory the process cannot read aborts the command by name rather than
 counting as empty, and a search that matches no file exits non-zero naming the
 environment and the directory it searched.
 
@@ -337,6 +338,30 @@ kint-vault validate --all          # validate all services
 kint-vault rotate --all            # rotate keys for all services
 kint-vault list --all              # list keys for all services
 ```
+
+### Several recipient groups in one repo
+
+A directory with its own `.kint-vault.yaml` is a separate vault with its own recipient
+list. Use it for secrets only part of the team may read, for example a `vault/developer/`
+folder for developers:
+
+```bash
+cd vault/developer
+kint-vault init --env dev                 # creates this group's config, you as its only recipient
+kint-vault add-recipient age1dev...       # grants access to this group only
+kint-vault push
+```
+
+Every command uses the nearest `.kint-vault.yaml` above the working directory, so a
+command run inside `vault/developer/` reads and writes only that group's config and
+files. A walk from the parent (`--all`, `doctor`, `rotate`, `add-recipient`,
+`remove-recipient`) stops at the group's directory and prints
+`Did not look inside vault/developer`: the parent never re-encrypts, repairs or reports
+the group's files against its own recipient list, and parent recipients gain no access
+to the group. `init` inside the group never touches the parent config.
+
+To act on a group, run the command inside its directory. Groups may nest; each
+directory belongs to the nearest config above it.
 
 ## CI/CD
 

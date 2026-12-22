@@ -1,8 +1,8 @@
 #!/bin/bash
 set -uo pipefail
 
-KV=/tmp/kint-vault
-BASE=/tmp/kv-integration
+KV=${KV:-/tmp/kint-vault}
+BASE=${BASE:-/tmp/kv-integration}
 PASS=0
 FAIL=0
 export NO_COLOR=1
@@ -311,7 +311,7 @@ grep -q "type:str" .env.dev.enc && pass "H37 type tag" || fail "H37 type tag" ""
 grep -q "kv_mac=ENC\[" .env.dev.enc && pass "H38 encrypted MAC" || fail "H38 encrypted MAC" ""
 
 # H39
-grep -q "kv_version=1" .env.dev.enc && pass "H39 version field" || fail "H39 version field" ""
+grep -q "kv_version=2" .env.dev.enc && pass "H39 version field" || fail "H39 version field" ""
 
 # H40
 grep -q "kv_age_recipient_0=" .env.dev.enc && pass "H40 kv_ prefix recipients" || fail "H40 kv_ prefix recipients" ""
@@ -331,7 +331,7 @@ echo ""
 fresh_project
 
 # H43
-AGE_KEY_FILE="$HOME/Library/Application Support/sops/age/keys.txt"
+AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-$HOME/Library/Application Support/sops/age/keys.txt}"
 [ ! -f "$AGE_KEY_FILE" ] && AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
 KEY_CONTENT=$(cat "$AGE_KEY_FILE")
 OUT=$(SOPS_AGE_KEY="$KEY_CONTENT" $KV pull --json 2>&1)
@@ -351,7 +351,7 @@ echo "$OUT" | grep -qi "no .kint-vault.yaml\|not found" && pass "E1 no config" |
 # E2
 fresh_project
 OUT=$($KV init --env dev 2>&1 || true)
-echo "$OUT" | grep -qi "already exists" && pass "E2 init exists" || fail "E2 init exists" "$OUT"
+echo "$OUT" | grep -qi "already initialized" && pass "E2 init exists" || fail "E2 init exists" "$OUT"
 
 # E3
 OUT=$($KV push -y -f nonexistent.env 2>&1 || true)
@@ -727,6 +727,52 @@ rm -f .env
 $KV pull --force >/dev/null 2>&1
 PERMS=$(stat -f '%Lp' .env 2>/dev/null || stat -c '%a' .env 2>/dev/null)
 [ "$PERMS" = "600" ] && pass "P1 .env has 600 perms" || fail "P1 .env has 600 perms" "got $PERMS"
+
+# ============================================================
+echo ""
+echo "=== NESTED RECIPIENT GROUP ==="
+echo ""
+# ============================================================
+
+fresh_project
+GROUP_KEY="$BASE/group-key.txt"
+ROOT_PUBKEY=$(grep -o 'age1[a-z0-9]*' .kint-vault.yaml | head -1)
+mkdir -p vault/developer
+(cd vault/developer \
+  && SOPS_AGE_KEY_FILE="$GROUP_KEY" $KV init --env dev >/dev/null 2>&1 \
+  && printf 'DEV_TOKEN=dev-only\n' > .env \
+  && SOPS_AGE_KEY_FILE="$GROUP_KEY" $KV push -y >/dev/null 2>&1 \
+  && rm .env)
+GROUP_PUBKEY=$(grep -o 'age1[a-z0-9]*' vault/developer/.kint-vault.yaml | head -1)
+[ -n "$GROUP_PUBKEY" ] && [ "$GROUP_PUBKEY" != "$ROOT_PUBKEY" ] && pass "N0 group vault has its own key" || fail "N0 group vault has its own key" "root=$ROOT_PUBKEY group=$GROUP_PUBKEY"
+cp vault/developer/.env.dev.enc "$BASE/group.pre"
+cp .kint-vault.yaml "$BASE/root-config.pre"
+
+# N1 doctor at the root skips the group and says so
+OUT=$($KV doctor 2>&1); EC=$?
+[ $EC -eq 0 ] && echo "$OUT" | grep -q "Did not look inside vault/developer" && pass "N1 root doctor skips group" || fail "N1 root doctor skips group" "exit $EC: $OUT"
+
+# N2 doctor inside the group checks the group's file against the group's recipients
+OUT=$(cd vault/developer && SOPS_AGE_KEY_FILE="$GROUP_KEY" $KV doctor 2>&1); EC=$?
+[ $EC -eq 0 ] && echo "$OUT" | grep -q "Decryption works (.env.dev.enc)" && pass "N2 group doctor" || fail "N2 group doctor" "exit $EC: $OUT"
+
+# N3 root rotate --all succeeds without the group key and leaves the group file alone
+OUT=$($KV rotate --all 2>&1); EC=$?
+[ $EC -eq 0 ] && cmp -s vault/developer/.env.dev.enc "$BASE/group.pre" && pass "N3 root rotate --all leaves group" || fail "N3 root rotate --all leaves group" "exit $EC: $OUT"
+
+# N4 root pull --all does not write into the group
+$KV pull --all --force >/dev/null 2>&1
+[ ! -f vault/developer/.env ] && pass "N4 root pull --all leaves group" || fail "N4 root pull --all leaves group" ""
+
+# N5 root push --all does not encrypt a group .env for the root recipients
+printf 'DEV_TOKEN=leak\n' > vault/developer/.env
+$KV push --all -y >/dev/null 2>&1
+cmp -s vault/developer/.env.dev.enc "$BASE/group.pre" && pass "N5 root push --all leaves group" || fail "N5 root push --all leaves group" ""
+rm vault/developer/.env
+
+# N6 add-recipient inside the group changes only the group config
+OUT=$(cd vault/developer && SOPS_AGE_KEY_FILE="$GROUP_KEY" $KV add-recipient "$ROOT_PUBKEY" 2>&1); EC=$?
+[ $EC -eq 0 ] && cmp -s .kint-vault.yaml "$BASE/root-config.pre" && grep -q "$ROOT_PUBKEY" vault/developer/.kint-vault.yaml && pass "N6 group add-recipient stays in group" || fail "N6 group add-recipient stays in group" "exit $EC: $OUT"
 
 # ============================================================
 echo ""

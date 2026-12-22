@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kint-pro/kint-vault-cli/internal/config"
 )
 
 func createEncFile(t *testing.T, root string, parts ...string) string {
@@ -32,6 +34,44 @@ func relativeResults(t *testing.T, root string, found []string) []string {
 	return out
 }
 
+func skippedPaths(skipped []skippedDir) string {
+	paths := make([]string, 0, len(skipped))
+	for _, dir := range skipped {
+		paths = append(paths, filepath.ToSlash(dir.path))
+	}
+	return strings.Join(paths, " ")
+}
+
+func TestFindEncFilesStopsAtANestedRecipientGroup(t *testing.T) {
+	root := t.TempDir()
+	createEncFile(t, root, ".env.dev.enc")
+	createEncFile(t, root, "svc", ".env.dev.enc")
+	createEncFile(t, root, "vault", "developer", config.ConfigFile)
+	createEncFile(t, root, "vault", "developer", ".env.dev.enc")
+	createEncFile(t, root, "vault", "developer", "sub", ".env.prod.enc")
+
+	found, skipped, err := findAllEncFilesAnyEnv(root)
+	if err != nil {
+		t.Fatalf("discovery must not fail on a readable tree: %v", err)
+	}
+	want := []string{".env.dev.enc", "svc/.env.dev.enc"}
+	if got := relativeResults(t, root, found); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("found %v, want %v: a directory with its own config belongs to another recipient group", got, want)
+	}
+	if len(skipped) != 1 || filepath.ToSlash(skipped[0].path) != "vault/developer" || !skipped[0].nested {
+		t.Fatalf("skipped %+v, want only vault/developer marked as a nested vault, so the user learns what --all left out", skipped)
+	}
+
+	inner, skipped, err := findAllEncFilesAnyEnv(filepath.Join(root, "vault", "developer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInner := []string{".env.dev.enc", "sub/.env.prod.enc"}
+	if got := relativeResults(t, filepath.Join(root, "vault", "developer"), inner); strings.Join(got, " ") != strings.Join(wantInner, " ") || len(skipped) != 0 {
+		t.Fatalf("inside the group found %v skipped %+v, want %v: the walk root is never its own boundary", got, skipped, wantInner)
+	}
+}
+
 func TestFindEncFilesCoversRootNestedAndSkipsDotDirectories(t *testing.T) {
 	root := t.TempDir()
 	createEncFile(t, root, ".env.dev.enc")
@@ -56,7 +96,7 @@ func TestFindEncFilesCoversRootNestedAndSkipsDotDirectories(t *testing.T) {
 	}
 
 	wantSkipped := []string{".claude", ".config"}
-	if strings.Join(skipped, " ") != strings.Join(wantSkipped, " ") {
+	if skippedPaths(skipped) != strings.Join(wantSkipped, " ") {
 		t.Fatalf("skipped %v, want %v: every dot directory outside the well-known, unambiguous set must be reported so a real .claude/worktrees tree (as under kint-platform) is never silently skipped from a rotate --all", skipped, wantSkipped)
 	}
 }
