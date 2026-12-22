@@ -5,12 +5,28 @@ import (
 	"strings"
 	"testing"
 	"testing/quick"
+
+	"filippo.io/age"
 )
 
 func randomKey() []byte {
 	k := make([]byte, 32)
 	rand.Read(k)
 	return k
+}
+
+var recipients = generatedRecipients(2)
+
+func generatedRecipients(count int) []string {
+	out := make([]string, count)
+	for i := range out {
+		identity, err := age.GenerateX25519Identity()
+		if err != nil {
+			panic(err)
+		}
+		out[i] = identity.Recipient().String()
+	}
+	return out
 }
 
 func TestEncryptDecryptRoundtrip(t *testing.T) {
@@ -200,10 +216,10 @@ func TestReEncryptUnchangedProducesIdenticalOutput(t *testing.T) {
 	key := randomKey()
 
 	secrets := map[string]string{
-		"API_KEY":  "sk-12345",
-		"DB_HOST":  "localhost:5432",
-		"DB_PASS":  "p@$$w0rd!",
-		"EMPTY":    "",
+		"API_KEY": "sk-12345",
+		"DB_HOST": "localhost:5432",
+		"DB_PASS": "p@$$w0rd!",
+		"EMPTY":   "",
 	}
 
 	c1 := NewCipher()
@@ -359,8 +375,8 @@ func TestComputeMAC(t *testing.T) {
 	key := randomKey()
 
 	secrets := map[string]string{"A": "1", "B": "2"}
-	mac1 := computeMAC(secrets, key)
-	mac2 := computeMAC(secrets, key)
+	mac1 := computeMAC(secrets, recipients, FormatVersion, key)
+	mac2 := computeMAC(secrets, recipients, FormatVersion, key)
 
 	if mac1 != mac2 {
 		t.Fatal("same input should produce same MAC")
@@ -373,8 +389,8 @@ func TestComputeMAC(t *testing.T) {
 
 func TestComputeMACDifferentKey(t *testing.T) {
 	secrets := map[string]string{"A": "1"}
-	mac1 := computeMAC(secrets, randomKey())
-	mac2 := computeMAC(secrets, randomKey())
+	mac1 := computeMAC(secrets, recipients, FormatVersion, randomKey())
+	mac2 := computeMAC(secrets, recipients, FormatVersion, randomKey())
 
 	if mac1 == mac2 {
 		t.Fatal("different keys should produce different MACs")
@@ -383,8 +399,8 @@ func TestComputeMACDifferentKey(t *testing.T) {
 
 func TestComputeMACDifferentValues(t *testing.T) {
 	key := randomKey()
-	mac1 := computeMAC(map[string]string{"A": "1"}, key)
-	mac2 := computeMAC(map[string]string{"A": "2"}, key)
+	mac1 := computeMAC(map[string]string{"A": "1"}, recipients, FormatVersion, key)
+	mac2 := computeMAC(map[string]string{"A": "2"}, recipients, FormatVersion, key)
 
 	if mac1 == mac2 {
 		t.Fatal("different values should produce different MACs")
@@ -393,8 +409,8 @@ func TestComputeMACDifferentValues(t *testing.T) {
 
 func TestComputeMACDifferentKeys(t *testing.T) {
 	key := randomKey()
-	mac1 := computeMAC(map[string]string{"A": "1"}, key)
-	mac2 := computeMAC(map[string]string{"B": "1"}, key)
+	mac1 := computeMAC(map[string]string{"A": "1"}, recipients, FormatVersion, key)
+	mac2 := computeMAC(map[string]string{"B": "1"}, recipients, FormatVersion, key)
 
 	if mac1 == mac2 {
 		t.Fatal("different key names should produce different MACs")
@@ -403,8 +419,8 @@ func TestComputeMACDifferentKeys(t *testing.T) {
 
 func TestComputeMACOrderIndependent(t *testing.T) {
 	key := randomKey()
-	mac1 := computeMAC(map[string]string{"A": "1", "B": "2"}, key)
-	mac2 := computeMAC(map[string]string{"B": "2", "A": "1"}, key)
+	mac1 := computeMAC(map[string]string{"A": "1", "B": "2"}, recipients, FormatVersion, key)
+	mac2 := computeMAC(map[string]string{"B": "2", "A": "1"}, recipients, FormatVersion, key)
 
 	if mac1 != mac2 {
 		t.Fatal("MAC should be order-independent (sorted internally)")
@@ -413,8 +429,8 @@ func TestComputeMACOrderIndependent(t *testing.T) {
 
 func TestComputeMACBoundaryConfusion(t *testing.T) {
 	key := randomKey()
-	mac1 := computeMAC(map[string]string{"AB": "C"}, key)
-	mac2 := computeMAC(map[string]string{"A": "BC"}, key)
+	mac1 := computeMAC(map[string]string{"AB": "C"}, recipients, FormatVersion, key)
+	mac2 := computeMAC(map[string]string{"A": "BC"}, recipients, FormatVersion, key)
 
 	if mac1 == mac2 {
 		t.Fatal("length-prefix should prevent key/value boundary confusion")
@@ -423,9 +439,48 @@ func TestComputeMACBoundaryConfusion(t *testing.T) {
 
 func TestComputeMACEmpty(t *testing.T) {
 	key := randomKey()
-	mac := computeMAC(map[string]string{}, key)
+	mac := computeMAC(map[string]string{}, recipients, FormatVersion, key)
 	if len(mac) != 64 {
 		t.Fatalf("empty MAC should still be 64 hex chars, got %d", len(mac))
+	}
+}
+
+func TestComputeMACCoversTheRecipientSet(t *testing.T) {
+	key := randomKey()
+	secrets := map[string]string{"A": "1"}
+	mac1 := computeMAC(secrets, recipients, FormatVersion, key)
+	mac2 := computeMAC(secrets, recipients[:1], FormatVersion, key)
+
+	if mac1 == mac2 {
+		t.Fatal("dropping a recipient must change the MAC")
+	}
+}
+
+func TestComputeMACIgnoresRecipientOrder(t *testing.T) {
+	key := randomKey()
+	secrets := map[string]string{"A": "1"}
+	reversed := []string{recipients[1], recipients[0]}
+	if computeMAC(secrets, recipients, FormatVersion, key) != computeMAC(secrets, reversed, FormatVersion, key) {
+		t.Fatal("the recipient entries are covered as a sorted set, so their order must not change the MAC")
+	}
+}
+
+func TestComputeMACCoversTheVersion(t *testing.T) {
+	key := randomKey()
+	secrets := map[string]string{"A": "1"}
+	mac1 := computeMAC(secrets, recipients, FormatVersion, key)
+	mac2 := computeMAC(secrets, recipients, SupersededVersion, key)
+
+	if mac1 == mac2 {
+		t.Fatal("editing the recorded format version must change the MAC")
+	}
+}
+
+func TestComputeMACDiffersFromTheSupersededRule(t *testing.T) {
+	key := randomKey()
+	secrets := map[string]string{"A": "1"}
+	if computeMAC(secrets, recipients, FormatVersion, key) == computeSupersededMAC(secrets, key) {
+		t.Fatal("the superseded rule covered less, so its MAC must not collide with the current one")
 	}
 }
 
@@ -433,7 +488,7 @@ func TestEncryptMACRoundtrip(t *testing.T) {
 	key := randomKey()
 	c := NewCipher()
 
-	mac := computeMAC(map[string]string{"A": "1"}, key)
+	mac := computeMAC(map[string]string{"A": "1"}, recipients, FormatVersion, key)
 	encMAC, err := c.encryptMAC(mac, key)
 	if err != nil {
 		t.Fatalf("encryptMAC: %v", err)

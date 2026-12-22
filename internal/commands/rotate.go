@@ -5,31 +5,16 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/kint-pro/kint-vault-cli/internal/backend"
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
 func CmdRotate(envOverride string, all bool) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	if all {
-		configPath, err := config.FindConfigPath()
-		if err != nil {
-			fatal(err.Error())
-		}
-		root := filepath.Dir(configPath)
-		envName := cfg.Env
-		if envName == "" {
-			envName = "dev"
-		}
-		encFiles := findAllEncFilesRecursive(root, envName)
-		if len(encFiles) == 0 {
-			fatal(fmt.Sprintf("No .env.%s.enc files found", envName))
-		}
+		root, encFiles := encFilesForEnv(cfg)
 		for _, enc := range encFiles {
 			if err := backend.ReEncrypt(cfg, enc); err != nil {
 				fatal(err.Error())

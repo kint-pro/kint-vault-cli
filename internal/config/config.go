@@ -35,10 +35,6 @@ func EncFile(cfg *Config) string {
 	if env == "" {
 		env = "dev"
 	}
-	if err := ValidateEnvName(env); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 	return fmt.Sprintf(".env.%s.enc", env)
 }
 
@@ -127,14 +123,6 @@ func ReadAgePubkey(keyFile string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no public key found in %s", keyFile)
-}
-
-func GetRecipients() ([]string, error) {
-	cfg, err := LoadConfig("")
-	if err != nil {
-		return nil, err
-	}
-	return cfg.Recipients, nil
 }
 
 func AtomicWrite(path string, data []byte) error {

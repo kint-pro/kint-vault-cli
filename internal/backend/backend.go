@@ -9,31 +9,31 @@ import (
 	"github.com/kint-pro/kint-vault-cli/internal/vault"
 )
 
+func guardWrite(cfg *config.Config, enc string) error {
+	if err := vault.GuardVersion(enc); err != nil {
+		return err
+	}
+	return vault.GuardWidening(enc, cfg.Recipients)
+}
 
-func Decrypt(cfg *config.Config, directory string) (string, error) {
+func Decrypt(cfg *config.Config, directory string) (map[string]string, error) {
 	enc := config.ResolveEnc(cfg, directory)
 	if _, err := os.Stat(enc); os.IsNotExist(err) {
-		return "", fmt.Errorf("No encrypted secrets: %s. Run: kint-vault push", enc)
+		return nil, fmt.Errorf("No encrypted secrets: %s. Run: kint-vault push", enc)
 	}
 
-	secrets, err := vault.ReadEncryptedFile(enc)
-	if err != nil {
-		return "", fmt.Errorf("Decryption failed for %s. Your key may not be in recipients.\nRun: kint-vault doctor", enc)
-	}
-
-	return envfile.Format(secrets), nil
+	return vault.ReadEncryptedFile(enc, cfg.Recipients)
 }
 
 func DecryptForUpdate(cfg *config.Config) (*vault.DecryptResult, error) {
 	enc := config.EncFile(cfg)
+	if err := guardWrite(cfg, enc); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(enc); os.IsNotExist(err) {
-		return nil, nil
+		return nil, fmt.Errorf("No encrypted secrets: %s. Run: kint-vault push", enc)
 	}
-	result, err := vault.DecryptForUpdate(enc)
-	if err != nil {
-		return nil, fmt.Errorf("Decryption failed for %s. Your key may not be in recipients.\nRun: kint-vault doctor", enc)
-	}
-	return result, nil
+	return vault.DecryptForUpdate(enc, cfg.Recipients)
 }
 
 func EncryptFile(cfg *config.Config, inputFile, directory string) error {
@@ -44,25 +44,39 @@ func EncryptFile(cfg *config.Config, inputFile, directory string) error {
 	secrets := envfile.Parse(string(data))
 	enc := config.ResolveEnc(cfg, directory)
 
-	if existing, err := vault.DecryptForUpdate(enc); err == nil && existing != nil {
-		return vault.WriteEncryptedFileWithKey(enc, secrets, existing.DataKey, existing.Cipher)
+	if err := guardWrite(cfg, enc); err != nil {
+		return err
 	}
 
-	return vault.WriteEncryptedFile(enc, secrets)
+	if _, err := os.Stat(enc); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		return vault.WriteEncryptedFile(enc, secrets, cfg.Recipients)
+	}
+
+	existing, err := vault.DecryptForUpdate(enc, cfg.Recipients)
+	if err != nil {
+		return err
+	}
+	return vault.UpdateEncryptedFile(enc, secrets, cfg.Recipients, existing)
 }
 
-func EncryptContent(cfg *config.Config, content string) error {
-	secrets := envfile.Parse(content)
+func Update(cfg *config.Config, secrets map[string]string, previous *vault.DecryptResult) error {
 	enc := config.EncFile(cfg)
-	return vault.WriteEncryptedFile(enc, secrets)
-}
-
-func EncryptContentWithKey(cfg *config.Config, content string, dataKey []byte, c *vault.Cipher) error {
-	secrets := envfile.Parse(content)
-	enc := config.EncFile(cfg)
-	return vault.WriteEncryptedFileWithKey(enc, secrets, dataKey, c)
+	if err := guardWrite(cfg, enc); err != nil {
+		return err
+	}
+	return vault.UpdateEncryptedFile(enc, secrets, cfg.Recipients, previous)
 }
 
 func ReEncrypt(cfg *config.Config, encPath string) error {
-	return vault.ReEncryptFile(encPath)
+	previous, err := vault.DecryptForRekey(encPath)
+	if err != nil {
+		return err
+	}
+	if err := vault.GuardNarrowing(encPath, previous.Recipients, cfg.Recipients); err != nil {
+		return err
+	}
+	return vault.ReKeyEncryptedFile(encPath, previous, cfg.Recipients)
 }

@@ -6,7 +6,7 @@
 
 Unified secrets management CLI powered by [age](https://github.com/FiloSottile/age) encryption.
 
-Single binary, zero dependencies. Encrypts secrets directly in your repo — no cloud service, no login, no infrastructure.
+Single binary, zero dependencies. Encrypts secrets directly in your repo, with no cloud service, no login, no infrastructure.
 
 ## Quick Start
 
@@ -67,6 +67,7 @@ kint-vault doctor
 | `kint-vault diff` | Show differences between local `.env` and encrypted vault |
 | `kint-vault edit` | Edit encrypted secrets in `$EDITOR` |
 | `kint-vault rotate` | Rotate data encryption key |
+| `kint-vault migrate` | Rewrite encrypted files written under a superseded format version |
 | `kint-vault add-recipient` | Add a team member's age public key |
 | `kint-vault remove-recipient` | Remove a team member's age public key |
 | `kint-vault validate` | Check secrets against `.env.example` template |
@@ -84,7 +85,8 @@ kint-vault init --force            # overwrite existing config
 ```
 
 This creates:
-- `.kint-vault.yaml` — project config with recipients (commit to git)
+- `.kint-vault.yaml`: project config with recipients (commit to git)
+- `.env.{env}.enc` for the chosen environment, holding no secrets yet (commit to git)
 - Age key pair (never commit):
   - macOS: `~/Library/Application Support/sops/age/keys.txt`
   - Linux: `~/.config/sops/age/keys.txt`
@@ -130,6 +132,26 @@ kint-vault delete API_KEY -y          # skip confirmation
 kint-vault list
 kint-vault list --json
 ```
+
+### Multi-line and quoted values
+
+`set`, `get`, `edit` and `delete` move secrets as a map, not as `.env` text, so a
+value containing a newline is stored and read back exactly:
+
+```bash
+kint-vault set TLS_KEY="$(cat private.pem)"
+kint-vault get TLS_KEY        # prints the key, all lines intact
+```
+
+Writing that value into a plain `.env` file, which `pull` does, needs quoting
+because `.env` is line-oriented. `push` and `pull` follow one rule:
+
+- An unquoted value and a single-quoted value are taken literally. No escape
+  sequence is interpreted, so `KEY='C:\Users\name'` keeps its backslashes.
+- A double-quoted value has `\n`, `\r`, `\t`, `\\` and `\"` interpreted, and
+  nothing else. An unrecognized sequence such as `\U` stays literal.
+- `pull` writes a value double-quoted and escaped only when it needs it. Every
+  other value is written unquoted, unchanged.
 
 ### Edit encrypted secrets directly
 
@@ -206,7 +228,22 @@ kint-vault doctor
   ✓ Your key in recipients
   ✓ Encrypted file (.env.dev.enc)
   ✓ Decryption works (5 secrets)
+  ✓ Format version (.env.dev.enc) (2)
+  ✓ Integrity verified (.env.dev.enc)
+  ✓ Recorded recipients match configuration (.env.dev.enc)
 ```
+
+`doctor` runs those three checks for every `.env.*.enc` file in the repository, not
+only the one for the active environment. The recipient check compares the
+`kv_age_recipient_N` lines inside a file against the configured recipients: a
+disagreement is what an interrupted recipient change leaves behind, and the repair
+depends on which side is ahead. When the configuration lists somebody the file does not
+serve, `kint-vault rotate --all` repairs it. When the file records somebody the
+configuration does not list, re-keying it would revoke access that was just granted, so
+`doctor` names `kint-vault add-recipient <key>` to keep that recipient and
+`kint-vault remove-recipient <key>` to complete a revocation, and `rotate` refuses until
+one of the two has run. The version check names `kint-vault migrate` for a file nobody
+migrated yet.
 
 ## Team Onboarding
 
@@ -223,6 +260,30 @@ kint-vault init
 # 3. Share public key with team lead
 # Output from init: "Your public key: age1abc123..."
 ```
+
+`init` inside a vault that already exists prints your public key and stops. It never
+adds you to the shared recipient list, because that list is what decides who can read
+the vault. A current recipient grants access with `add-recipient`, and that change is
+visible in the git diff of `.kint-vault.yaml` and of every `.env.*.enc` it rewrites.
+
+`init` in a directory that holds encrypted files but no `.kint-vault.yaml` refuses and
+names them. Writing a configuration there would record your key as the only recipient of
+files wrapped for a set the command cannot determine; restore the configuration that
+belongs to them with `git checkout -- .kint-vault.yaml`, or ask a current recipient for a
+copy. When the configuration is there and you are already a recipient, `init` reports the
+vault as initialized and writes the encrypted file for the configured environment if it
+is missing, so every later command finds a file rather than a hole.
+
+An ordinary `push`, `set`, `edit` or `delete` never widens the recipient set of an
+existing file. When the configuration lists somebody the file does not serve, the
+command refuses and names `kint-vault rotate --all`, which re-keys every file to the
+configured recipients. A recipient list edited by hand therefore cannot be turned into
+access by somebody else's routine write.
+
+A write into an existing file also stops when that file cannot be read. Only a file that
+is genuinely absent is created fresh; every other failure to open the existing vault
+refuses the write, so a caller whose key does not open it can no longer replace it with
+a vault holding just their own `.env`.
 
 ### Team lead adds the new developer
 
@@ -248,11 +309,25 @@ git add .kint-vault.yaml .env.*.enc
 git commit -m "remove developer from vault"
 ```
 
-This re-encrypts all files for the remaining recipients. The removed developer can still decrypt old versions from git history — rotate actual secret values if needed.
+This re-encrypts every encrypted file for the remaining recipients and generates a new
+data key for each, so a copy of the previous wrapped key is useless. It cannot reach
+the ciphertext already in git history: the removed developer keeps the ability to
+decrypt every version committed before the removal. Change the affected secret values
+themselves when that matters.
+
+When one of the files cannot be written, the command exits non-zero and names both the
+files it already re-keyed and every file that still serves the removed key, together
+with `kint-vault remove-recipient <key>`, which finishes the job from that state even
+though the configuration no longer lists the key.
 
 ## Monorepo
 
-Commands with `--all` find all `.env.{env}.enc` files recursively and operate on each service independently:
+Commands with `--all` find all `.env.{env}.enc` files recursively and operate on each
+service independently. The search covers the configuration root itself and every
+directory below it, and skips only `.git`, `node_modules`, `__pycache__`, `.venv` and
+`venv`. A directory the process cannot read aborts the command by name rather than
+counting as empty, and a search that matches no file exits non-zero naming the
+environment and the directory it searched.
 
 ```bash
 kint-vault pull --all              # decrypt all services
@@ -298,7 +373,7 @@ Or inject secrets without writing to disk:
   run: kint-vault run -- npm test
 ```
 
-All commands work with `SOPS_AGE_KEY` — no key file needed. Use `--force`, `-y`, and `--json` flags to avoid interactive prompts.
+All commands work with `SOPS_AGE_KEY`, so no key file is needed. Use `--force`, `-y`, and `--json` flags to avoid interactive prompts.
 
 ## Configuration
 
@@ -339,8 +414,25 @@ DB_HOST=ENC[AES256_GCM,data:xyz...,iv:...,tag:...,type:str]
 kv_age_recipient_0=age1abc...
 kv_age_key=-----BEGIN AGE ENCRYPTED FILE-----\n...
 kv_mac=ENC[AES256_GCM,data:...,iv:...,tag:...,type:str]
-kv_version=1
+kv_version=2
 ```
+
+## Recovering from an overwritten vault
+
+Before this version, `push` by someone who could not decrypt the existing vault
+silently replaced it with a fresh data key, keeping only the secrets in that
+person's local `.env`. If that happened to a repository before upgrading, the
+prior ciphertext is very likely still recoverable from git history, provided a
+recipient key from that time still exists:
+
+```bash
+git log -- .env.dev.enc                 # find the commit before the destructive push
+git show <commit>:.env.dev.enc > .env.dev.enc
+kint-vault get SOME_KEY                 # confirm it decrypts with an old-enough key
+```
+
+`push` now refuses instead of overwriting when it cannot read the existing file,
+so this should not recur.
 
 ## How It Works
 
@@ -349,7 +441,45 @@ kv_version=1
 3. The data key is wrapped with **every recipient's age public key**
 4. Any recipient can unwrap the data key with their private key → decrypt the values
 5. Adding/removing recipients only changes who can unwrap the data key
-6. A **MAC** (HMAC-SHA256, encrypted) ensures integrity — tampering is detected
+6. A **MAC** (HMAC-SHA256, encrypted) covers the secret keys and values, the recorded
+   recipient entries as a sorted set, and the recorded format version, so tampering
+   with any of them is detected. An integrity failure is reported as one, and never as
+   your key being absent from the recipients
+7. Reading a file compares its recorded `kv_version` against the format this build
+   implements and refuses any other version by name, rather than decrypting it on a
+   best-effort basis
+8. What the MAC cannot show: age X25519 stanzas are recipient-unlinkable, so nobody can
+   ask which public keys the wrapped data key would open for. Somebody who can already
+   decrypt can add a stanza for a recipient they do not list, and no reader can detect
+   it. The git diff of `.kint-vault.yaml` and of the `kv_age_recipient_N` lines is the
+   control that matters
+
+## Format Version 2
+
+Files written before this version record `kv_version=1`. Their MAC covered only the
+secret keys and values, which left the recorded recipient entries unauthenticated, so
+version 1 is refused rather than read.
+
+```bash
+kint-vault migrate                 # reads every version 1 file and rewrites it as version 2
+```
+
+Migrate once per repository, then commit the result. `kint-vault doctor` names every
+file that still records the superseded version. Migration converts the format and keeps
+the recipient list the file already records; it does not arbitrate that list against the
+configuration. When the two differ, which is what a repository that ever changed a
+recipient before the discovery fix looks like, `kint-vault rotate --all` re-keys the
+migrated file to the configured recipients afterwards. A run that cannot read one file
+reports how many it migrated before it stopped.
+
+There is one hazard in the rollout, and it has no fix inside the tool. A teammate still
+running an older binary who reads a version 2 file fails the old MAC check and sees
+`MAC verification failed - file may be tampered`, which is a false alarm rather than an
+upgrade prompt. The sequence is therefore: everybody upgrades first, then one person
+runs `kint-vault migrate` once and commits it.
+
+A version field edited back to `1` is not a way back. The version is inside the MAC, so
+the superseded rule cannot open a file written under the current one.
 
 ## License
 

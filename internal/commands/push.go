@@ -5,10 +5,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/kint-pro/kint-vault-cli/internal/backend"
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
 func pushSingle(cfg *config.Config, envFile string, yes bool) {
@@ -57,21 +57,18 @@ func pushSingle(cfg *config.Config, envFile string, yes bool) {
 }
 
 func CmdPush(envOverride, file string, yes, all bool) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	if all {
-		configPath, err := config.FindConfigPath()
+		root := vaultRoot()
+		envFiles, skipped, err := findAllEnvFiles(root)
 		if err != nil {
 			fatal(err.Error())
 		}
-		root := filepath.Dir(configPath)
-		envFiles := findAllEnvFiles(root)
 		if len(envFiles) == 0 {
-			fatal("No .env files found")
+			fatal(fmt.Sprintf("No .env files found under %s", root))
 		}
+		reportSkippedDirs(skipped)
 		output.Info(fmt.Sprintf("Found %d .env file(s):", len(envFiles)))
 		for _, f := range envFiles {
 			content, _ := os.ReadFile(f)

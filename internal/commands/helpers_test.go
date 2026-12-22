@@ -1,0 +1,120 @@
+package commands
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func createEncFile(t *testing.T, root string, parts ...string) string {
+	t.Helper()
+	path := filepath.Join(append([]string{root}, parts...)...)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("kv_age_key=wrapped\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func relativeResults(t *testing.T, root string, found []string) []string {
+	t.Helper()
+	out := make([]string, 0, len(found))
+	for _, path := range found {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out
+}
+
+func TestFindEncFilesCoversRootNestedAndSkipsDotDirectories(t *testing.T) {
+	root := t.TempDir()
+	createEncFile(t, root, ".env.dev.enc")
+	createEncFile(t, root, "svc", ".env.dev.enc")
+	createEncFile(t, root, ".config", ".env.dev.enc")
+	createEncFile(t, root, ".claude", "worktrees", "wt", ".env.dev.enc")
+	createEncFile(t, root, ".git", ".env.dev.enc")
+	createEncFile(t, root, "node_modules", "pkg", ".env.dev.enc")
+	createEncFile(t, root, "__pycache__", ".env.dev.enc")
+	createEncFile(t, root, ".venv", ".env.dev.enc")
+	createEncFile(t, root, "venv", ".env.dev.enc")
+
+	found, skipped, err := findAllEncFilesRecursive(root, "dev")
+	if err != nil {
+		t.Fatalf("discovery must not fail on a readable tree: %v", err)
+	}
+
+	want := []string{".env.dev.enc", "svc/.env.dev.enc"}
+	got := relativeResults(t, root, found)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("found %v, want %v", got, want)
+	}
+
+	wantSkipped := []string{".claude", ".config"}
+	if strings.Join(skipped, " ") != strings.Join(wantSkipped, " ") {
+		t.Fatalf("skipped %v, want %v: every dot directory outside the well-known, unambiguous set must be reported so a real .claude/worktrees tree (as under kint-platform) is never silently skipped from a rotate --all", skipped, wantSkipped)
+	}
+}
+
+func TestFindEnvFilesCoversRootAndSkipsExcludedDirectories(t *testing.T) {
+	root := t.TempDir()
+	createEncFile(t, root, ".env")
+	createEncFile(t, root, "svc", ".env")
+	createEncFile(t, root, "node_modules", ".env")
+
+	found, _, err := findAllEnvFiles(root)
+	if err != nil {
+		t.Fatalf("discovery must not fail on a readable tree: %v", err)
+	}
+
+	want := []string{".env", "svc/.env"}
+	got := relativeResults(t, root, found)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("found %v, want %v", got, want)
+	}
+}
+
+func TestFindEncFilesAnyEnvCoversEveryEnvironment(t *testing.T) {
+	root := t.TempDir()
+	createEncFile(t, root, ".env.dev.enc")
+	createEncFile(t, root, ".env.prod.enc")
+	createEncFile(t, root, "svc", ".env.staging.enc")
+
+	found, _, err := findAllEncFilesAnyEnv(root)
+	if err != nil {
+		t.Fatalf("discovery must not fail on a readable tree: %v", err)
+	}
+
+	want := []string{".env.dev.enc", ".env.prod.enc", "svc/.env.staging.enc"}
+	got := relativeResults(t, root, found)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("found %v, want %v", got, want)
+	}
+}
+
+func TestFindEncFilesAbortsOnAnUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a directory cannot be made unreadable to the superuser")
+	}
+	root := t.TempDir()
+	createEncFile(t, root, "svc-a", ".env.dev.enc")
+	closed := filepath.Join(root, "svc-b")
+	createEncFile(t, root, "svc-b", ".env.dev.enc")
+	if err := os.Chmod(closed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(closed, 0o755)
+
+	_, _, err := findAllEncFilesRecursive(root, "dev")
+	if err == nil {
+		t.Fatal("an unreadable directory must abort the search instead of reading as empty")
+	}
+	if !strings.Contains(err.Error(), "svc-b") {
+		t.Fatalf("the error must name the directory it could not read, got %q", err)
+	}
+}

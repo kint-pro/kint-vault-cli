@@ -6,66 +6,47 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kint-pro/kint-vault-cli/internal/backend"
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/envfile"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
-	"github.com/kint-pro/kint-vault-cli/internal/backend"
 )
 
 func CmdSet(envOverride string, pairs []string) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	result, err := backend.DecryptForUpdate(cfg)
 	if err != nil {
 		fatal(err.Error())
 	}
 
-	var secrets map[string]string
-	if result != nil {
-		secrets = result.Secrets
-	} else {
-		secrets = make(map[string]string)
-	}
+	secrets := result.Secrets
 
 	for _, pair := range pairs {
-		if !strings.Contains(pair, "=") {
+		key, value, found := strings.Cut(pair, "=")
+		if !found {
 			fatal(fmt.Sprintf("Invalid format: %s. Use KEY=VALUE", pair))
 		}
-		idx := strings.Index(pair, "=")
-		key := pair[:idx]
 		if strings.HasPrefix(key, "kv_") {
 			fatal(fmt.Sprintf("Key %q uses reserved prefix \"kv_\"", key))
 		}
-		secrets[key] = pair[idx+1:]
+		secrets[key] = value
 		output.Ok(fmt.Sprintf("Set %s", key))
 	}
 
-	if result != nil {
-		if err := backend.EncryptContentWithKey(cfg, envfile.Format(secrets), result.DataKey, result.Cipher); err != nil {
-			fatal(err.Error())
-		}
-	} else {
-		if err := backend.EncryptContent(cfg, envfile.Format(secrets)); err != nil {
-			fatal(err.Error())
-		}
+	if err := backend.Update(cfg, secrets, result); err != nil {
+		fatal(err.Error())
 	}
 }
 
 func CmdGet(envOverride, key string) {
-	cfg, err := config.LoadConfig(envOverride)
+	cfg := loadConfig(envOverride)
+
+	secrets, err := backend.Decrypt(cfg, "")
 	if err != nil {
 		fatal(err.Error())
 	}
 
-	content, err := backend.Decrypt(cfg, "")
-	if err != nil {
-		fatal(err.Error())
-	}
-
-	secrets := envfile.Parse(content)
 	val, ok := secrets[key]
 	if !ok {
 		fatal(fmt.Sprintf("Key not found: %s", key))
@@ -74,17 +55,11 @@ func CmdGet(envOverride, key string) {
 }
 
 func CmdDelete(envOverride string, keys []string, yes bool) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	result, err := backend.DecryptForUpdate(cfg)
 	if err != nil {
 		fatal(err.Error())
-	}
-	if result == nil {
-		fatal(fmt.Sprintf("No encrypted secrets: %s. Run: kint-vault push", config.EncFile(cfg)))
 	}
 
 	secrets := result.Secrets
@@ -107,31 +82,16 @@ func CmdDelete(envOverride string, keys []string, yes bool) {
 		output.Ok(fmt.Sprintf("Deleted %s", key))
 	}
 
-	if err := backend.EncryptContentWithKey(cfg, envfile.Format(secrets), result.DataKey, result.Cipher); err != nil {
+	if err := backend.Update(cfg, secrets, result); err != nil {
 		fatal(err.Error())
 	}
 }
 
 func CmdList(envOverride string, asJSON, all bool) {
-	cfg, err := config.LoadConfig(envOverride)
-	if err != nil {
-		fatal(err.Error())
-	}
+	cfg := loadConfig(envOverride)
 
 	if all {
-		configPath, err := config.FindConfigPath()
-		if err != nil {
-			fatal(err.Error())
-		}
-		root := filepath.Dir(configPath)
-		envName := cfg.Env
-		if envName == "" {
-			envName = "dev"
-		}
-		encFiles := findAllEncFilesRecursive(root, envName)
-		if len(encFiles) == 0 {
-			fatal(fmt.Sprintf("No .env.%s.enc files found", envName))
-		}
+		root, encFiles := encFilesForEnv(cfg)
 
 		type listData struct {
 			label string
@@ -139,13 +99,15 @@ func CmdList(envOverride string, asJSON, all bool) {
 		}
 		results := runParallel(len(encFiles), func(i int) (string, interface{}, error) {
 			dir := filepath.Dir(encFiles[i])
-			label, _ := filepath.Rel(root, dir)
-			content, err := backend.Decrypt(cfg, dir)
+			label, err := filepath.Rel(root, dir)
 			if err != nil {
 				return "", nil, err
 			}
-			keys := envfile.SortedKeys(envfile.Parse(content))
-			return "", &listData{label: label, keys: keys}, nil
+			secrets, err := backend.Decrypt(cfg, dir)
+			if err != nil {
+				return "", nil, err
+			}
+			return "", &listData{label: label, keys: envfile.SortedKeys(secrets)}, nil
 		})
 		if err := collectErrors(results); err != nil {
 			fatal(err.Error())
@@ -157,7 +119,10 @@ func CmdList(envOverride string, asJSON, all bool) {
 				d := r.Data.(*listData)
 				result[d.label] = d.keys
 			}
-			data, _ := json.MarshalIndent(result, "", "  ")
+			data, err := json.MarshalIndent(result, "", "  ")
+			if err != nil {
+				fatal(err.Error())
+			}
 			fmt.Println(string(data))
 		} else {
 			for _, r := range results {
@@ -171,14 +136,17 @@ func CmdList(envOverride string, asJSON, all bool) {
 		return
 	}
 
-	content, err := backend.Decrypt(cfg, "")
+	secrets, err := backend.Decrypt(cfg, "")
 	if err != nil {
 		fatal(err.Error())
 	}
 
-	keys := envfile.SortedKeys(envfile.Parse(content))
+	keys := envfile.SortedKeys(secrets)
 	if asJSON {
-		data, _ := json.MarshalIndent(keys, "", "  ")
+		data, err := json.MarshalIndent(keys, "", "  ")
+		if err != nil {
+			fatal(err.Error())
+		}
 		fmt.Println(string(data))
 	} else {
 		for _, k := range keys {

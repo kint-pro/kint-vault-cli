@@ -12,7 +12,7 @@ import (
 var version = "dev"
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `kint-vault — Unified secrets management CLI
+	fmt.Fprintf(os.Stderr, `kint-vault - Unified secrets management CLI
 
 Usage:
   kint-vault <command> [flags]
@@ -31,6 +31,7 @@ Commands:
   rotate            Rotate data encryption key
   add-recipient     Add a team member's age public key
   remove-recipient  Remove a team member's age public key
+  migrate           Rewrite encrypted files written under a superseded format version
   validate          Check secrets against .env.example template
   doctor            Verify installation and setup
   env               Show or switch the active environment
@@ -240,6 +241,11 @@ func main() {
 			os.Exit(1)
 		}
 		commands.CmdRemoveRecipient(fs.Arg(0))
+
+	case "migrate":
+		fs := flag.NewFlagSet("migrate", flag.ExitOnError)
+		fs.Parse(args)
+		commands.CmdMigrate()
 
 	case "validate":
 		fs := flag.NewFlagSet("validate", flag.ExitOnError)
