@@ -418,8 +418,33 @@ recipients:
 |-------|-------------|
 | `env` | Default environment (dev, staging, production) |
 | `recipients` | List of age public keys that can decrypt secrets |
+| `min_version` | Optional. Oldest kint-vault release that may work on this vault, e.g. `0.3.0` |
 
 Every command accepts `--env` to override the default environment.
+
+### Requiring a minimum version
+
+Set `min_version` once a vault holds files an older release cannot read (after
+`kint-vault migrate`, for example). Any older release then stops before it runs a
+command, exits with code `3` and prints the command that installs the latest release:
+
+```
+ERROR: kint-vault 0.2.0 is older than 0.3.0, which this repository requires (min_version in /repo/.kint-vault.yaml).
+Install the latest version: brew upgrade kint-pro/tap/kint-vault
+In CI, raise the pinned kint-vault version to 0.3.0 or later
+```
+
+The install command matches how the binary was installed: `brew upgrade` for
+Homebrew, `install.sh` on macOS and Linux otherwise, `install.ps1` on Windows. Exit
+code `3` means "upgrade, then rerun", so a coding agent can do both without asking.
+CI jobs that download a pinned release must raise the pinned version themselves.
+Releases before 0.3.0 ignore `min_version` and fail on format version 2 files with
+`Decryption failed`; tell agents in the repository's CLAUDE.md or AGENTS.md to
+upgrade when `kint-vault --version` prints an older release.
+
+An interrupted `add-recipient` or `remove-recipient` records the pending change in
+the user's own config directory (`kint-vault/pending/`), never in the repository, so
+a commit cannot plant a command for other users to run.
 
 ### Environment variables
 

@@ -2,13 +2,23 @@ package commands
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"filippo.io/age"
 )
 
+func isolateUserConfig(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home+"/.config")
+	t.Setenv("AppData", home)
+}
+
 func TestReadMarkerAcceptsWhatStageAndReplaceWrites(t *testing.T) {
+	isolateUserConfig(t)
 	root := t.TempDir()
 	identity, _ := age.GenerateX25519Identity()
 	key := identity.Recipient().String()
@@ -42,7 +52,11 @@ func TestReadMarkerRefusesAPlantedMarker(t *testing.T) {
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
+			isolateUserConfig(t)
 			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Dir(markerPath(root)), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(markerPath(root), []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -54,5 +68,20 @@ func TestReadMarkerRefusesAPlantedMarker(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestAMarkerInsideTheRepositoryIsIgnored(t *testing.T) {
+	isolateUserConfig(t)
+	root := t.TempDir()
+	identity, _ := age.GenerateX25519Identity()
+	key := identity.Recipient().String()
+	planted := "operation: The grant of " + shortKey(key) + "\ncompleting: kint-vault add-recipient " + key + "\n"
+	if err := os.WriteFile(filepath.Join(root, ".kint-vault-pending.yaml"), []byte(planted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	change, err := readMarker(root)
+	if err != nil || change != nil {
+		t.Fatalf("a file committed into the repository must never act as a pending change, got %+v, %v", change, err)
 	}
 }

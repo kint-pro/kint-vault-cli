@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/kint-pro/kint-vault-cli/internal/commands"
+	"github.com/kint-pro/kint-vault-cli/internal/config"
+	"github.com/kint-pro/kint-vault-cli/internal/output"
 )
 
 var version = "dev"
@@ -106,6 +108,11 @@ func main() {
 	if os.Args[1] == "--help" || os.Args[1] == "-h" {
 		usage()
 		return
+	}
+
+	if err := config.RequireToolVersion(version); err != nil {
+		output.Err(err.Error())
+		os.Exit(config.ExitUpgradeRequired)
 	}
 
 	cmd := os.Args[1]

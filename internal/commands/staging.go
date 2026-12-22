@@ -1,12 +1,13 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
@@ -14,10 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const (
-	stagingDirName = ".kint-vault-staging"
-	markerFileName = ".kint-vault-pending.yaml"
-)
+const stagingDirName = ".kint-vault-staging"
 
 type pendingChange struct {
 	Operation  string   `yaml:"operation"`
@@ -26,8 +24,10 @@ type pendingChange struct {
 	Remaining  []string `yaml:"remaining"`
 }
 
-// The marker sits in the working tree, so a commit or a pull request can plant
-// one; every field is printed to the terminal and names a command to run.
+// Every field of the marker is printed to the terminal, and the file can be
+// edited by anything running as the user, so only shapes this tool writes pass.
+var markerPathRe = regexp.MustCompile(`^[A-Za-z0-9._/\\-]+\.enc$`)
+
 var completingRe = regexp.MustCompile(`^kint-vault (add|remove)-recipient (age1[0-9a-z]+)$`)
 
 var operationPrefix = map[string]string{"add": "The grant of ", "remove": "The revocation of "}
@@ -45,8 +45,7 @@ func (c *pendingChange) validate() error {
 	}
 	for _, p := range append(append([]string(nil), c.Replaced...), c.Remaining...) {
 		clean := filepath.Clean(p)
-		if filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
-			!strings.HasSuffix(p, ".enc") || strings.IndexFunc(p, unicode.IsControl) >= 0 {
+		if !markerPathRe.MatchString(p) || filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("it lists %q, which is not an encrypted file below the vault", p)
 		}
 	}
@@ -61,13 +60,30 @@ func stagingPath(root, target string) string {
 	return filepath.Join(stagingDir(root), relativePath(root, target)+".staging")
 }
 
+// The marker names a command for the user to run, so it lives in the user's
+// own config directory, keyed by vault root, where no commit can plant one.
 func markerPath(root string) string {
-	return filepath.Join(root, markerFileName)
+	base, err := os.UserConfigDir()
+	if err != nil {
+		fatal(fmt.Sprintf("Cannot locate the user config directory that holds pending recipient changes: %v", err))
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return filepath.Join(base, "kint-vault", "pending", hex.EncodeToString(sum[:16])+".yaml")
 }
 
 func writeMarker(root string, change pendingChange) error {
 	data, err := yaml.Marshal(change)
 	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(markerPath(root)), 0o700); err != nil {
 		return err
 	}
 	return config.AtomicWrite(markerPath(root), data)
@@ -86,7 +102,7 @@ func readMarker(root string) (*pendingChange, error) {
 		return nil, fmt.Errorf("%s records an interrupted recipient change but cannot be read: %v.\nRemove it and repeat the change: rm %s", markerPath(root), err, markerPath(root))
 	}
 	if err := change.validate(); err != nil {
-		return nil, fmt.Errorf("%s is not a record this tool wrote: %v. Nothing from it was printed or run.\nCheck where it came from (git log -- %s), then remove it: rm %s", markerPath(root), err, markerFileName, markerPath(root))
+		return nil, fmt.Errorf("%s is not a record this tool wrote: %v. Nothing from it was printed or run.\nRemove it: rm %s", markerPath(root), err, markerPath(root))
 	}
 	return &change, nil
 }

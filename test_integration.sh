@@ -770,6 +770,15 @@ $KV push --all -y >/dev/null 2>&1
 cmp -s vault/developer/.env.dev.enc "$BASE/group.pre" && pass "N5 root push --all leaves group" || fail "N5 root push --all leaves group" ""
 rm vault/developer/.env
 
+# C1 the CI path of kint-platform's tenant.yaml: key only in SOPS_AGE_KEY, pull from a subfolder into a file
+mkdir -p devops/tenant-vars/demo
+printf 'TENANT_SECRET=ci-s3cr3t\n' > devops/tenant-vars/demo/.env
+$KV push --file devops/tenant-vars/demo/.env -y >/dev/null 2>&1
+mv devops/tenant-vars/demo/.env "$BASE/ci-plain.env"
+KEY_CONTENT=$(cat "$SOPS_AGE_KEY_FILE")
+OUT=$(cd devops/tenant-vars/demo && env -u SOPS_AGE_KEY_FILE HOME="$BASE/ci-home" SOPS_AGE_KEY="$KEY_CONTENT" $KV pull --force -o "$BASE/ci-out.env" 2>&1); EC=$?
+[ $EC -eq 0 ] && cmp -s "$BASE/ci-out.env" "$BASE/ci-plain.env" && grep -q "kv_version=2" devops/tenant-vars/demo/.env.dev.enc && pass "C1 CI pull with SOPS_AGE_KEY" || fail "C1 CI pull with SOPS_AGE_KEY" "exit $EC: $OUT"
+
 # N6 add-recipient inside the group changes only the group config
 OUT=$(cd vault/developer && SOPS_AGE_KEY_FILE="$GROUP_KEY" $KV add-recipient "$ROOT_PUBKEY" 2>&1); EC=$?
 [ $EC -eq 0 ] && cmp -s .kint-vault.yaml "$BASE/root-config.pre" && grep -q "$ROOT_PUBKEY" vault/developer/.kint-vault.yaml && pass "N6 group add-recipient stays in group" || fail "N6 group add-recipient stays in group" "exit $EC: $OUT"

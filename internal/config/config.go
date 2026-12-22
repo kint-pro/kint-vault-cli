@@ -19,6 +19,7 @@ const (
 type Config struct {
 	Env        string   `yaml:"env"`
 	Recipients []string `yaml:"recipients"`
+	MinVersion string   `yaml:"min_version,omitempty"`
 }
 
 var envNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)

@@ -221,7 +221,7 @@ func checkVersion(path, version string) error {
 	case SupersededVersion:
 		return refusef("%s records format version %s, which a superseded integrity rule wrote. Run once: kint-vault migrate", path, SupersededVersion)
 	default:
-		return refusef("%s records format version %q, and this build implements version %s", path, version, FormatVersion)
+		return refusef("%s records format version %q, and this build implements version %s.\nInstall the latest version: %s", path, version, FormatVersion, config.UpgradeCommand())
 	}
 }
 
