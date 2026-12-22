@@ -804,7 +804,11 @@ mv svc-hidden/.env "$BASE/hidden-plain.env"
 printf 'env: dev\nrecipients:\n  - %s\n' "$GROUP_PUBKEY" > svc-hidden/.kint-vault.yaml
 OUT=$($KV rotate --all 2>&1); EC=$?
 OUT2=$($KV add-recipient "$GROUP_PUBKEY" 2>&1); EC2=$?
-[ $EC -ne 0 ] && echo "$OUT" | grep -q "svc-hidden/.env.dev.enc record recipients of this vault" && [ $EC2 -ne 0 ] && echo "$OUT2" | grep -q "svc-hidden" && pass "N8 planted config over root files is refused" || fail "N8 planted config over root files is refused" "rotate exit $EC: $OUT / add exit $EC2: $OUT2"
+[ $EC -ne 0 ] && echo "$OUT" | grep -q "svc-hidden/.env.dev.enc record different recipients" && [ $EC2 -ne 0 ] && echo "$OUT2" | grep -q "svc-hidden" && pass "N8 planted config over root files is refused" || fail "N8 planted config over root files is refused" "rotate exit $EC: $OUT / add exit $EC2: $OUT2"
+# N9 a planted config that keeps every root key and adds its own is refused as well
+printf 'env: dev\nrecipients:\n  - %s\n  - %s\n' "$ROOT_PUBKEY" "$GROUP_PUBKEY" > svc-hidden/.kint-vault.yaml
+OUT=$($KV rotate --all 2>&1); EC=$?
+[ $EC -ne 0 ] && echo "$OUT" | grep -q "svc-hidden/.env.dev.enc record different recipients" && pass "N9 planted superset config is refused" || fail "N9 planted superset config is refused" "exit $EC: $OUT"
 mv svc-hidden/.kint-vault.yaml "$BASE/planted-config.yaml"
 
 # ============================================================

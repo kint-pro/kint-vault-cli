@@ -47,7 +47,7 @@ func CmdAddRecipient(pubkey string) {
 		fatal(fmt.Sprintf("No encrypted files found under %s, so %s was granted nothing", root, shortKey(pubkey)))
 	}
 	reportSkippedDirs(skipped)
-	guardNestedVaults(root, cfg.Recipients, "")
+	guardNestedVaults(root, "")
 
 	previous := make([]*vault.DecryptResult, len(encFiles))
 	for i, enc := range encFiles {
@@ -106,7 +106,7 @@ func CmdRemoveRecipient(pubkey string) {
 		fatal(fmt.Sprintf("No encrypted files found under %s, so %s was not revoked from anything", root, shortKey(pubkey)))
 	}
 	reportSkippedDirs(skipped)
-	guardNestedVaults(root, cfg.Recipients, pubkey)
+	guardNestedVaults(root, pubkey)
 
 	previous := make([]*vault.DecryptResult, len(encFiles))
 	for i, enc := range encFiles {

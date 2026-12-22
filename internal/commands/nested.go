@@ -40,11 +40,19 @@ func collectNestedVaults(root string) []nestedVault {
 	return out
 }
 
+func sameKeys(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
+}
+
 // guardNestedVaults stops a vault-wide recipient operation that would report
 // success while a separate vault below root, at any depth, still serves the
-// revoked key, or while files of this vault sit under a config that does not
-// list their recipients, which is what a planted config looks like.
-func guardNestedVaults(root string, parentRecipients []string, revoked string) {
+// revoked key, or while a separate vault's config and files disagree on who
+// may read them: a config planted over existing files looks exactly like that,
+// whether it drops their recipients or adds a key of its own.
+func guardNestedVaults(root string, revoked string) {
 	var adopted, still []string
 	for _, n := range collectNestedVaults(root) {
 		granted := revoked != "" && slices.Contains(n.recipients, revoked)
@@ -54,11 +62,8 @@ func guardNestedVaults(root string, parentRecipients []string, revoked string) {
 				fatal(fmt.Sprintf("Cannot read %s, so nothing was changed: %v", relativePath(root, enc), err))
 			}
 			granted = granted || (revoked != "" && slices.Contains(recorded, revoked))
-			for _, r := range recorded {
-				if r != revoked && slices.Contains(parentRecipients, r) && !slices.Contains(n.recipients, r) {
-					adopted = append(adopted, relativePath(root, enc))
-					break
-				}
+			if !sameKeys(recorded, n.recipients) {
+				adopted = append(adopted, relativePath(root, enc))
 			}
 		}
 		if granted {
@@ -66,7 +71,7 @@ func guardNestedVaults(root string, parentRecipients []string, revoked string) {
 		}
 	}
 	if len(adopted) > 0 {
-		fatal(fmt.Sprintf("%s record recipients of this vault that the config of their separate vault does not list. A config placed over files of this vault hides them from rotation and revocation, so nothing was changed.\nCheck who added that config (git log -- <dir>/.kint-vault.yaml) and remove it, or finish the separate vault's recipient change inside it (kint-vault doctor names the step)",
+		fatal(fmt.Sprintf("%s record different recipients than the config of their separate vault lists. A config placed over existing files looks like this and would hide them from rotation and revocation, so nothing was changed.\nCheck who added that config (git log -- <dir>/.kint-vault.yaml) and remove it, or finish the separate vault's recipient change inside it (kint-vault doctor names the step)",
 			strings.Join(adopted, ", ")))
 	}
 	if len(still) > 0 {
