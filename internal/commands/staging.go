@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/kint-pro/kint-vault-cli/internal/config"
 	"github.com/kint-pro/kint-vault-cli/internal/output"
@@ -26,8 +28,6 @@ type pendingChange struct {
 
 // Every field of the marker is printed to the terminal, and the file can be
 // edited by anything running as the user, so only shapes this tool writes pass.
-var markerPathRe = regexp.MustCompile(`^[A-Za-z0-9._/\\-]+\.enc$`)
-
 var completingRe = regexp.MustCompile(`^kint-vault (add|remove)-recipient (age1[0-9a-z]+)$`)
 
 var operationPrefix = map[string]string{"add": "The grant of ", "remove": "The revocation of "}
@@ -45,7 +45,8 @@ func (c *pendingChange) validate() error {
 	}
 	for _, p := range append(append([]string(nil), c.Replaced...), c.Remaining...) {
 		clean := filepath.Clean(p)
-		if !markerPathRe.MatchString(p) || filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		if !strings.HasSuffix(p, ".enc") || strings.IndexFunc(p, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 ||
+			filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("it lists %q, which is not an encrypted file below the vault", p)
 		}
 	}
@@ -62,20 +63,23 @@ func stagingPath(root, target string) string {
 
 // The marker names a command for the user to run, so it lives in the user's
 // own config directory, keyed by vault root, where no commit can plant one.
-func markerPath(root string) string {
+func markerPath(root string) (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
-		fatal(fmt.Sprintf("Cannot locate the user config directory that holds pending recipient changes: %v", err))
+		return "", fmt.Errorf("cannot locate the user config directory that holds pending recipient changes: %v", err)
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
-		fatal(err.Error())
+		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = resolved
+	if abs, err = filepath.EvalSymlinks(abs); err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		abs = strings.ToLower(abs)
 	}
 	sum := sha256.Sum256([]byte(abs))
-	return filepath.Join(base, "kint-vault", "pending", hex.EncodeToString(sum[:16])+".yaml")
+	return filepath.Join(base, "kint-vault", "pending", hex.EncodeToString(sum[:16])+".yaml"), nil
 }
 
 func writeMarker(root string, change pendingChange) error {
@@ -83,14 +87,23 @@ func writeMarker(root string, change pendingChange) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(markerPath(root)), 0o700); err != nil {
+	path, err := markerPath(root)
+	if err != nil {
 		return err
 	}
-	return config.AtomicWrite(markerPath(root), data)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return config.AtomicWrite(path, data)
 }
 
 func readMarker(root string) (*pendingChange, error) {
-	data, err := os.ReadFile(markerPath(root))
+	path, err := markerPath(root)
+	if err != nil {
+		// Without a user config directory writeMarker can never have succeeded, so nothing is pending.
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -99,10 +112,10 @@ func readMarker(root string) (*pendingChange, error) {
 	}
 	var change pendingChange
 	if err := yaml.Unmarshal(data, &change); err != nil {
-		return nil, fmt.Errorf("%s records an interrupted recipient change but cannot be read: %v.\nRemove it and repeat the change: rm %s", markerPath(root), err, markerPath(root))
+		return nil, fmt.Errorf("%s records an interrupted recipient change but cannot be read: %v.\nRemove it and repeat the change: rm %s", path, err, path)
 	}
 	if err := change.validate(); err != nil {
-		return nil, fmt.Errorf("%s is not a record this tool wrote: %v. Nothing from it was printed or run.\nRemove it: rm %s", markerPath(root), err, markerPath(root))
+		return nil, fmt.Errorf("%s is not a record this tool wrote: %v. Nothing from it was printed or run.\nRemove it: rm %s", path, err, path)
 	}
 	return &change, nil
 }
@@ -158,7 +171,7 @@ func stageAndReplace(root string, encFiles []string, previous []*vault.DecryptRe
 
 	if err := writeMarker(root, pendingChange{Operation: operation, Completing: completing, Remaining: relatives}); err != nil {
 		clearStaging(root)
-		fatal(fmt.Sprintf("Cannot record the pending change in %s: %v.\nNo file was replaced. Run: %s", markerPath(root), err, completing))
+		fatal(fmt.Sprintf("Cannot record the pending change: %v.\nNo file was replaced. Run: %s", err, completing))
 	}
 
 	for i, enc := range encFiles {
@@ -175,7 +188,11 @@ func stageAndReplace(root string, encFiles []string, previous []*vault.DecryptRe
 	}
 
 	clearStaging(root)
-	if err := os.Remove(markerPath(root)); err != nil {
-		fatal(fmt.Sprintf("Cannot remove %s: %v.\nRemove it now that the change is complete: rm %s", markerPath(root), err, markerPath(root)))
+	path, err := markerPath(root)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if err := os.Remove(path); err != nil {
+		fatal(fmt.Sprintf("Cannot remove %s: %v.\nRemove it now that the change is complete: rm %s", path, err, path))
 	}
 }

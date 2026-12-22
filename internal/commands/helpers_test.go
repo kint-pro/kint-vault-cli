@@ -46,7 +46,7 @@ func TestFindEncFilesStopsAtANestedRecipientGroup(t *testing.T) {
 	root := t.TempDir()
 	createEncFile(t, root, ".env.dev.enc")
 	createEncFile(t, root, "svc", ".env.dev.enc")
-	createEncFile(t, root, "vault", "developer", config.ConfigFile)
+	writeNestedConfig(t, filepath.Join(root, "vault", "developer"), "recipients: [age1groupkey]\n")
 	createEncFile(t, root, "vault", "developer", ".env.dev.enc")
 	createEncFile(t, root, "vault", "developer", "sub", ".env.prod.enc")
 
@@ -156,5 +156,39 @@ func TestFindEncFilesAbortsOnAnUnreadableDirectory(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "svc-b") {
 		t.Fatalf("the error must name the directory it could not read, got %q", err)
+	}
+}
+
+func writeNestedConfig(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, config.ConfigFile), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestANestedConfigThatCannotStartAVaultAbortsTheWalk(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string){
+		"empty file":    func(t *testing.T, dir string) { writeNestedConfig(t, dir, "") },
+		"no recipients": func(t *testing.T, dir string) { writeNestedConfig(t, dir, "env: dev\n") },
+		"not yaml":      func(t *testing.T, dir string) { writeNestedConfig(t, dir, "recipients: [unclosed\n") },
+		"dangling symlink": func(t *testing.T, dir string) {
+			if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, config.ConfigFile)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, plant := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			createEncFile(t, root, "services", "api", ".env.prod.enc")
+			plant(t, filepath.Join(root, "services", "api"))
+			_, _, err := findAllEncFilesAnyEnv(root)
+			if err == nil || !strings.Contains(err.Error(), "belong to no vault") {
+				t.Fatalf("a planted config must never hide files from the parent's rotate and revocation, got %v", err)
+			}
+		})
 	}
 }

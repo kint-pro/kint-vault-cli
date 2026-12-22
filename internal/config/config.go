@@ -63,16 +63,24 @@ func LoadConfig(envOverride string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(configPath)
+	cfg, err := ReadConfigFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if envOverride != "" {
+		cfg.Env = envOverride
+	}
+	return cfg, nil
+}
+
+func ReadConfigFile(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, err
-	}
-	if envOverride != "" {
-		cfg.Env = envOverride
 	}
 	return &cfg, nil
 }

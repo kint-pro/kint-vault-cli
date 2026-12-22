@@ -412,6 +412,16 @@ func recordedFile(path string) (*encryptedFile, error) {
 	return ef, nil
 }
 
+// RecordedRecipients reads the recipient lines without decrypting, so a caller
+// outside the recipient set can still see who a file claims to serve.
+func RecordedRecipients(path string) ([]string, error) {
+	ef, err := recordedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ef.recipients, nil
+}
+
 func GuardVersion(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil

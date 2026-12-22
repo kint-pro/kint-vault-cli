@@ -139,8 +139,9 @@ func mergeKeyMaps(a, b map[string]string) map[string]string {
 }
 
 type skippedDir struct {
-	path   string
-	nested bool
+	path       string
+	nested     bool
+	recipients []string
 }
 
 // collectFiles walks root for files matching match, refusing to enter
@@ -171,13 +172,27 @@ func collectFiles(root string, match func(base string) bool) ([]string, []skippe
 			}
 			return filepath.SkipDir
 		}
-		if _, err := os.Lstat(filepath.Join(path, config.ConfigFile)); err == nil {
-			skipped = append(skipped, skippedDir{path: relativePath(root, path), nested: true})
-			return filepath.SkipDir
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("cannot read %s: %v", path, err)
+		nestedConfig := filepath.Join(path, config.ConfigFile)
+		info, err = os.Lstat(nestedConfig)
+		if os.IsNotExist(err) {
+			return nil
 		}
-		return nil
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", nestedConfig, err)
+		}
+		// A planted empty file or symlink must not hide files from the parent's rotate and revocation.
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file, so it cannot start a separate vault and the files below it belong to no vault. Replace it with a real config or remove it", nestedConfig)
+		}
+		nested, err := config.ReadConfigFile(nestedConfig)
+		if err != nil {
+			return fmt.Errorf("%s cannot be read as a config (%v), so the files below it belong to no vault. Fix it or remove it", nestedConfig, err)
+		}
+		if len(nested.Recipients) == 0 {
+			return fmt.Errorf("%s lists no recipients, so it cannot start a separate vault and the files below it belong to no vault. Fix it or remove it", nestedConfig)
+		}
+		skipped = append(skipped, skippedDir{path: relativePath(root, path), nested: true, recipients: nested.Recipients})
+		return filepath.SkipDir
 	})
 	if err != nil {
 		return nil, nil, err

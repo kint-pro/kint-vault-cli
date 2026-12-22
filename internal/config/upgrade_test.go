@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -24,6 +25,9 @@ func TestRequireToolVersion(t *testing.T) {
 		{"equal accepted", "min_version: 0.3.0\n", "0.3.0", ""},
 		{"compared as numbers", "min_version: 0.3.0\n", "0.10.0", ""},
 		{"v prefix accepted", "min_version: v0.3.0\n", "0.3.1", ""},
+		{"prerelease below its release", "min_version: 0.3.0\n", "0.3.0-rc1", "older than 0.3.0"},
+		{"newer prerelease accepted", "min_version: 0.3.0\n", "0.4.0-rc1", ""},
+		{"snapshot build metadata ignored", "min_version: 0.3.0\n", "0.3.0+snapshot", ""},
 		{"dev build never refused", "min_version: 0.3.0\n", "dev", ""},
 		{"no minimum", "env: dev\n", "0.0.1", ""},
 		{"malformed minimum fails loudly", "min_version: three\n", "0.3.0", "is not a version"},
@@ -49,5 +53,17 @@ func TestRequireToolVersionOutsideAVault(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := RequireToolVersion("0.0.1"); err != nil {
 		t.Fatalf("without a config, init and help must keep working: %v", err)
+	}
+}
+
+func TestOnlyAnOldToolCountsAsUpgradeRequired(t *testing.T) {
+	var upgrade *UpgradeRequired
+	inVaultWith(t, "min_version: 0.3.0\n")
+	if err := RequireToolVersion("0.2.0"); !errors.As(err, &upgrade) {
+		t.Fatalf("an older tool must be told to upgrade, got %T %v", err, err)
+	}
+	inVaultWith(t, "min_version: 0.3\n")
+	if err := RequireToolVersion("0.3.0"); err == nil || errors.As(err, &upgrade) {
+		t.Fatalf("a malformed min_version is a config error, not an upgrade request, got %T %v", err, err)
 	}
 }

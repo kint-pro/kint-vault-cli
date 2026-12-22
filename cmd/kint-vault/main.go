@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -112,7 +113,11 @@ func main() {
 
 	if err := config.RequireToolVersion(version); err != nil {
 		output.Err(err.Error())
-		os.Exit(config.ExitUpgradeRequired)
+		var upgrade *config.UpgradeRequired
+		if errors.As(err, &upgrade) {
+			os.Exit(config.ExitUpgradeRequired)
+		}
+		os.Exit(1)
 	}
 
 	cmd := os.Args[1]

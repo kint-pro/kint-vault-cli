@@ -7,11 +7,15 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 const ExitUpgradeRequired = 3
+
+type UpgradeRequired struct {
+	Message string
+}
+
+func (e *UpgradeRequired) Error() string { return e.Message }
 
 func UpgradeCommand() string {
 	if runtime.GOOS == "windows" {
@@ -25,20 +29,17 @@ func UpgradeCommand() string {
 	return "curl -sfL https://raw.githubusercontent.com/kint-pro/kint-vault-cli/main/install.sh | sh"
 }
 
-// RequireToolVersion refuses when the nearest config demands a newer tool than
-// current. Development builds carry no release number and are never refused.
+// RequireToolVersion returns *UpgradeRequired when the nearest config demands
+// a newer tool than current, and a plain error when min_version is unusable.
+// Development builds carry no release number and are never refused.
 func RequireToolVersion(current string) error {
 	configPath, err := FindConfigPath()
 	if err != nil {
 		return nil
 	}
-	data, err := os.ReadFile(configPath)
+	cfg, err := ReadConfigFile(configPath)
 	if err != nil {
-		return err
-	}
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		// The command's own LoadConfig reports an unparseable config with its established message.
+		// The command's own LoadConfig reports an unreadable config with its established message.
 		return nil
 	}
 	if cfg.MinVersion == "" {
@@ -52,13 +53,25 @@ func RequireToolVersion(current string) error {
 	if !ok || !less(have, required) {
 		return nil
 	}
-	return fmt.Errorf("kint-vault %s is older than %s, which this repository requires (min_version in %s).\nInstall the latest version: %s\nIn CI, raise the pinned kint-vault version to %s or later",
-		current, cfg.MinVersion, configPath, UpgradeCommand(), cfg.MinVersion)
+	return &UpgradeRequired{Message: fmt.Sprintf("kint-vault %s is older than %s, which this repository requires (min_version in %s).\nInstall the latest version: %s\nIn CI, raise the pinned kint-vault version to %s or later",
+		current, cfg.MinVersion, configPath, UpgradeCommand(), cfg.MinVersion)}
 }
 
-func parseVersion(v string) ([3]int, bool) {
-	var out [3]int
-	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
+type version struct {
+	core       [3]int
+	prerelease bool
+}
+
+func parseVersion(v string) (version, bool) {
+	var out version
+	v = strings.TrimPrefix(v, "v")
+	if i := strings.IndexAny(v, "+"); i >= 0 {
+		v = v[:i]
+	}
+	if i := strings.IndexAny(v, "-"); i >= 0 {
+		v, out.prerelease = v[:i], true
+	}
+	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
 		return out, false
 	}
@@ -67,16 +80,17 @@ func parseVersion(v string) ([3]int, bool) {
 		if err != nil || n < 0 {
 			return out, false
 		}
-		out[i] = n
+		out.core[i] = n
 	}
 	return out, true
 }
 
-func less(a, b [3]int) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] < b[i]
+// less follows semver precedence: a prerelease sorts below its release.
+func less(a, b version) bool {
+	for i := range a.core {
+		if a.core[i] != b.core[i] {
+			return a.core[i] < b.core[i]
 		}
 	}
-	return false
+	return a.prerelease && !b.prerelease
 }
