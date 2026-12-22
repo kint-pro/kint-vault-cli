@@ -14,6 +14,7 @@ func CmdRotate(envOverride string, all bool) {
 	cfg := loadConfig(envOverride)
 
 	if all {
+		guardNestedVaults(vaultRoot(), cfg.Recipients, "")
 		root, encFiles := encFilesForEnv(cfg)
 		for _, enc := range encFiles {
 			if err := backend.ReEncrypt(cfg, enc); err != nil {

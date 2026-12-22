@@ -3,7 +3,6 @@ package commands
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/kint-pro/kint-vault-cli/internal/config"
@@ -48,6 +47,7 @@ func CmdAddRecipient(pubkey string) {
 		fatal(fmt.Sprintf("No encrypted files found under %s, so %s was granted nothing", root, shortKey(pubkey)))
 	}
 	reportSkippedDirs(skipped)
+	guardNestedVaults(root, cfg.Recipients, "")
 
 	previous := make([]*vault.DecryptResult, len(encFiles))
 	for i, enc := range encFiles {
@@ -83,41 +83,6 @@ func recordedAnywhere(files []*vault.DecryptResult, pubkey string) bool {
 	return false
 }
 
-// A revocation that stops at a nested vault while that vault still serves the
-// key would report success and leave the person reading those files.
-func refuseRevocationBesideNestedGrant(root string, skipped []skippedDir, pubkey string) {
-	var still []string
-	for _, dir := range skipped {
-		if !dir.nested {
-			continue
-		}
-		granted := slices.Contains(dir.recipients, pubkey)
-		encFiles, _, err := findAllEncFilesAnyEnv(filepath.Join(root, dir.path))
-		if err != nil {
-			fatal(err.Error())
-		}
-		for _, enc := range encFiles {
-			recorded, err := vault.RecordedRecipients(enc)
-			if err != nil {
-				fatal(fmt.Sprintf("Cannot read %s, so the revocation was not started: %v", relativePath(root, enc), err))
-			}
-			granted = granted || slices.Contains(recorded, pubkey)
-		}
-		if granted {
-			still = append(still, dir.path)
-		}
-	}
-	if len(still) == 0 {
-		return
-	}
-	steps := make([]string, len(still))
-	for i, dir := range still {
-		steps[i] = fmt.Sprintf("(cd %s && kint-vault remove-recipient %s)", dir, pubkey)
-	}
-	fatal(fmt.Sprintf("%s still has access through the separate vault(s) %s, which this revocation does not reach. Nothing was changed.\nRevoke there first, then repeat here: %s",
-		shortKey(pubkey), strings.Join(still, ", "), strings.Join(steps, " && ")))
-}
-
 func CmdRemoveRecipient(pubkey string) {
 	cfg := loadConfig("")
 
@@ -141,7 +106,7 @@ func CmdRemoveRecipient(pubkey string) {
 		fatal(fmt.Sprintf("No encrypted files found under %s, so %s was not revoked from anything", root, shortKey(pubkey)))
 	}
 	reportSkippedDirs(skipped)
-	refuseRevocationBesideNestedGrant(root, skipped, pubkey)
+	guardNestedVaults(root, cfg.Recipients, pubkey)
 
 	previous := make([]*vault.DecryptResult, len(encFiles))
 	for i, enc := range encFiles {

@@ -783,6 +783,30 @@ OUT=$(cd devops/tenant-vars/demo && env -u SOPS_AGE_KEY_FILE HOME="$BASE/ci-home
 OUT=$(cd vault/developer && SOPS_AGE_KEY_FILE="$GROUP_KEY" $KV add-recipient "$ROOT_PUBKEY" 2>&1); EC=$?
 [ $EC -eq 0 ] && cmp -s .kint-vault.yaml "$BASE/root-config.pre" && grep -q "$ROOT_PUBKEY" vault/developer/.kint-vault.yaml && pass "N6 group add-recipient stays in group" || fail "N6 group add-recipient stays in group" "exit $EC: $OUT"
 
+# N7 a revocation from the root refuses while a vault two levels down still serves the key
+DEEP_KEY="$BASE/deep-key.txt"
+mkdir -p vault/developer/deep
+(cd vault/developer/deep \
+  && SOPS_AGE_KEY_FILE="$DEEP_KEY" $KV init --env dev >/dev/null 2>&1 \
+  && printf 'DEEP=1\n' > .env \
+  && SOPS_AGE_KEY_FILE="$DEEP_KEY" $KV push -y >/dev/null 2>&1 \
+  && mv .env "$BASE/deep-plain.env")
+DEEP_PUBKEY=$(grep -o 'age1[a-z0-9]*' vault/developer/deep/.kint-vault.yaml | head -1)
+cp .kint-vault.yaml "$BASE/root-config.n7"
+OUT=$($KV remove-recipient "$DEEP_PUBKEY" 2>&1); EC=$?
+[ $EC -ne 0 ] && echo "$OUT" | grep -q "separate vault(s) vault/developer/deep" && cmp -s .kint-vault.yaml "$BASE/root-config.n7" && pass "N7 revocation sees a grant two levels down" || fail "N7 revocation sees a grant two levels down" "exit $EC: $OUT"
+
+# N8 a valid config planted over files of the root vault stops rotate --all and add-recipient
+mkdir -p svc-hidden
+printf 'HIDDEN=1\n' > svc-hidden/.env
+$KV push --file svc-hidden/.env -y >/dev/null 2>&1
+mv svc-hidden/.env "$BASE/hidden-plain.env"
+printf 'env: dev\nrecipients:\n  - %s\n' "$GROUP_PUBKEY" > svc-hidden/.kint-vault.yaml
+OUT=$($KV rotate --all 2>&1); EC=$?
+OUT2=$($KV add-recipient "$GROUP_PUBKEY" 2>&1); EC2=$?
+[ $EC -ne 0 ] && echo "$OUT" | grep -q "svc-hidden/.env.dev.enc record recipients of this vault" && [ $EC2 -ne 0 ] && echo "$OUT2" | grep -q "svc-hidden" && pass "N8 planted config over root files is refused" || fail "N8 planted config over root files is refused" "rotate exit $EC: $OUT / add exit $EC2: $OUT2"
+mv svc-hidden/.kint-vault.yaml "$BASE/planted-config.yaml"
+
 # ============================================================
 echo ""
 echo "======================================="

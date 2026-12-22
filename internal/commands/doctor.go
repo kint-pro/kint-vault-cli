@@ -232,20 +232,6 @@ func CmdDoctor(envOverride string) {
 		}
 	}
 
-	enc := config.EncFile(cfg)
-	if _, err := os.Stat(enc); err == nil {
-		checks = append(checks, output.Check{
-			Name:   fmt.Sprintf("Encrypted file (%s)", enc),
-			Passed: true,
-		})
-	} else {
-		checks = append(checks, output.Check{
-			Name:   fmt.Sprintf("Encrypted file (%s)", enc),
-			Passed: false,
-			Detail: "Run: kint-vault push",
-		})
-	}
-
 	root := vaultRoot()
 	checks = append(checks, pendingChangeCheck(root))
 	encFiles, skipped, err := findAllEncFilesAnyEnv(root)
@@ -259,6 +245,14 @@ func CmdDoctor(envOverride string) {
 		os.Exit(1)
 	}
 	reportSkippedDirs(skipped)
+	checks = append(checks, output.Check{
+		Name:   "Encrypted files",
+		Passed: len(encFiles) > 0,
+		Detail: fmt.Sprintf("%d below %s", len(encFiles), root),
+	})
+	if len(encFiles) == 0 {
+		checks[len(checks)-1].Detail = fmt.Sprintf("none below %s. Run: kint-vault push", root)
+	}
 	checks = append(checks, caseCollisionChecks(root, encFiles)...)
 	for _, path := range encFiles {
 		label := relativePath(root, path)
